@@ -10,6 +10,7 @@ namespace LinalgVerify
 
 abbrev BufId := Nat
 abbrev VarId := Nat
+abbrev Addr := BufId × Nat
 
 inductive VerifyError where
   | unknownVar (id : VarId)
@@ -17,7 +18,86 @@ inductive VerifyError where
   | typeMismatch (msg : String)
   | shapeMismatch (msg : String)
   | outOfBounds (op : String) (bufId : BufId) (addr : Int) (capacity : Nat)
+  | uninitializedAccess (op : String) (bufId : BufId) (addr : Int)
+  | dataRace (pid1 pid2 : Nat) (bufId : BufId) (addr : Nat)
   deriving Repr, DecidableEq
+
+/-- Launch grid dimensions `(gx, gy, gz)` for multi-core Ascend execution. -/
+structure GridDim where
+  gx : Nat := 1
+  gy : Nat := 1
+  gz : Nat := 1
+  deriving Repr, DecidableEq
+
+/-- Individual AI Core coordinate `(px, py, pz)` within a launch grid. -/
+structure CoreId where
+  px : Nat := 0
+  py : Nat := 0
+  pz : Nat := 0
+  deriving Repr, DecidableEq
+
+namespace GridDim
+
+def allCores (g : GridDim) : List CoreId :=
+  (List.range g.gx).flatMap fun px =>
+    (List.range g.gy).flatMap fun py =>
+      (List.range g.gz).map fun pz =>
+        { px := px, py := py, pz := pz }
+
+def linearId (g : GridDim) (c : CoreId) : Nat :=
+  (c.px * g.gy + c.py) * g.gz + c.pz
+
+end GridDim
+
+/-- Per-core global memory footprint and write set produced by executing one core. -/
+structure CoreEffect where
+  coreIdx : Nat
+  reads : List Addr
+  writes : List (Addr × ElemVal)
+  deriving Repr, DecidableEq
+
+def upsertWrite : List (Addr × ElemVal) → Addr → ElemVal → List (Addr × ElemVal)
+  | [], a, v => [(a, v)]
+  | (k, cur) :: rest, a, v =>
+      if k == a then (a, v) :: rest else (k, cur) :: upsertWrite rest a v
+
+namespace CoreEffect
+
+def writeAddrs (e : CoreEffect) : List Addr :=
+  e.writes.map Prod.fst
+
+end CoreEffect
+
+def findAddrOverlap : List Addr → List Addr → Option Addr
+  | [], _ => none
+  | x :: xs, ys => if ys.contains x then some x else findAddrOverlap xs ys
+
+/-- Checks write-write (`W1 ∩ W2`), read-write (`R1 ∩ W2`), and write-read (`W1 ∩ R2`) conflicts. -/
+def pairConflict (e1 e2 : CoreEffect) : Option Addr :=
+  match findAddrOverlap e1.writeAddrs e2.writeAddrs with
+  | some a => some a
+  | none =>
+      match findAddrOverlap e1.reads e2.writeAddrs with
+      | some a => some a
+      | none => findAddrOverlap e1.writeAddrs e2.reads
+
+def findConflictWith (e : CoreEffect) : List CoreEffect → Option (Nat × Nat × Addr)
+  | [] => none
+  | e2 :: rest =>
+      match pairConflict e e2 with
+      | some a => some (e.coreIdx, e2.coreIdx, a)
+      | none => findConflictWith e rest
+
+def findConflict : List CoreEffect → Option (Nat × Nat × Addr)
+  | [] => none
+  | e :: rest =>
+      match findConflictWith e rest with
+      | some c => some c
+      | none => findConflict rest
+
+/-- True iff all pairs of distinct cores have disjoint write-write and read-write footprints. -/
+def separated (effects : List CoreEffect) : Bool :=
+  (findConflict effects).isNone
 
 /-- View metadata for `memref<...>` / `memref<..., strided<[...], offset: ?>>`. -/
 structure MemRefView where
@@ -49,6 +129,17 @@ def setAt (xs : List ElemVal) (idx : Nat) (v : ElemVal) : List ElemVal :=
   | x :: rest, n + 1 => x :: setAt rest n v
 
 end BufferStore
+
+def applyWrite (store : BufferStore) (w : Addr × ElemVal) : BufferStore :=
+  match store.find? w.1.1 with
+  | some buf => store.update w.1.1 (BufferStore.setAt buf w.1.2 w.2)
+  | none => store
+
+def applyCoreEffect (store : BufferStore) (e : CoreEffect) : BufferStore :=
+  e.writes.foldl applyWrite store
+
+def mergeEffects (gm0 : BufferStore) (effects : List CoreEffect) : BufferStore :=
+  effects.foldl applyCoreEffect gm0
 
 namespace MemRefView
 
@@ -104,7 +195,7 @@ def readSliceAux (buf : List ElemVal) (v : MemRefView) : Nat → List ElemVal
       let u := (v.addrAt1D k).toNat
       let val := match buf[u]? with
         | some x => x
-        | none => .i32 0
+        | none => .undef
       readSliceAux buf v k ++ [val]
 
 def readSlice1D (op : String) (store : BufferStore) (v : MemRefView) :
@@ -122,8 +213,24 @@ def writeSliceAux (v : MemRefView) (vals : List ElemVal) : Nat → List ElemVal 
       let u := (v.addrAt1D k).toNat
       let val := match vals[k]? with
         | some x => x
-        | none => .i32 0
+        | none => .undef
       BufferStore.setAt cur' u val
+
+def addrs1DAux (v : MemRefView) : Nat → List Addr
+  | 0 => []
+  | k + 1 => addrs1DAux v k ++ [(v.bufId, (v.addrAt1D k).toNat)]
+
+def addrs1D (v : MemRefView) : List Addr :=
+  addrs1DAux v v.size1D
+
+def checkNoUndefAux (op : String) (v : MemRefView) (idx : Nat) : List ElemVal → Except VerifyError Unit
+  | [] => .ok ()
+  | x :: xs =>
+      if x.isUndef then .error (.uninitializedAccess op v.bufId (v.addrAt1D idx))
+      else checkNoUndefAux op v (idx + 1) xs
+
+def checkNoUndef (op : String) (v : MemRefView) (vals : List ElemVal) : Except VerifyError Unit :=
+  checkNoUndefAux op v 0 vals
 
 def writeSlice1D (op : String) (store : BufferStore) (v : MemRefView) (vals : List ElemVal) :
     Except VerifyError BufferStore := do

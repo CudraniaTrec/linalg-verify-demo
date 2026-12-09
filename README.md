@@ -10,14 +10,24 @@
 
 # Linalg + Huawei Ascend Formal Verification Workbench
 
-**Live Interactive Demo:** https://catenaris-labs.github.io/linalg-verify-demo/ · **Catenaris Homepage:** https://catenaris.ai/
+**Live Interactive Demo (Personal Preview):** https://cudraniatrec.github.io/linalg-verify-demo/ · **Catenaris Homepage:** https://catenaris.ai/
 
-Machine-checked formal verification workbench for **MLIR Linalg** kernels lowered through Huawei Ascend's FlagTree (`--triton-to-linalg-incubated`) compiler pipeline on real **FlagOS / FlagGems** operators. Powered by **pure Lean 4.23.0** (`0 sorry`, `0 custom axioms`, zero Mathlib dependencies) with a zero-dependency Python web workbench and bounded evaluator.
+Machine-checked formal verification workbench for **MLIR Linalg** kernels lowered through Huawei Ascend's FlagTree (`--triton-to-linalg-incubated`) compiler pipeline on **FlagOS / FlagGems** operators. Powered by a unified **concurrency-aware denotational semantics in pure Lean 4.23.0** (`denoteGrid` / `denoteGridOutput`, `0 sorry`, `0 custom axioms`, zero Mathlib dependencies), auto-generated Deep AST modules (`Generated/*.lean`), and a zero-dependency Python web workbench and bounded evaluator.
 
 - Jump directly to cases in the browser:
-  [FlagGems Clamp (`NaN` bug caught)](https://catenaris-labs.github.io/linalg-verify-demo/?case=flagos_flaggems_clamp) ·
-  [Ascend 2D Diagonal (bounds + OOB)](https://catenaris-labs.github.io/linalg-verify-demo/?case=flagos_ascend_diag) ·
-  [FlagGems Add (`x + y = x + y · 1`)](https://catenaris-labs.github.io/linalg-verify-demo/?case=flagos_flaggems_add)
+  [FlagGems Clamp (`NaN` bug caught)](https://cudraniatrec.github.io/linalg-verify-demo/?case=flagos_flaggems_clamp) ·
+  [Ascend 2D Diagonal (bounds + OOB)](https://cudraniatrec.github.io/linalg-verify-demo/?case=flagos_ascend_diag) ·
+  [Tiled Loop Add (`∀ N, gx` `scf.for`)](https://cudraniatrec.github.io/linalg-verify-demo/?case=flagos_loop_tiled_add) ·
+  [Loop Reduce Max (`iter_args` NaN vs `4·k`)](https://cudraniatrec.github.io/linalg-verify-demo/?case=flagos_loop_reduce_max) ·
+  [Multi-Core Race (`%pid * 2` collision)](https://cudraniatrec.github.io/linalg-verify-demo/?case=flagos_multicore_race_bug)
+
+---
+
+## Architecture Highlights
+
+- **Frontend + Auto-Generated Deep AST (`tools/gen_ast_modules.py`)**: Strictly parses MLIR Linalg (`func`, `arith`, `math`, `memref`, `tensor`, `bufferization`, `linalg`, `scf.if`, and counted `scf.for` with `iter_args`/`scf.yield`) + Ascend ABI metadata, emitting `lean/semantics/LinalgVerify/Generated/*.lean` directly from `.linalg.mlir` (`--check` verified).
+- **Unified Concurrent Denotational Semantics (`Denotational.lean`, `Memory.lean`)**: Separates shared Global Memory (`gm`) from core-private UB (`memref.alloc` initialized to `.undef`), enforces `separated` read/write footprints across multi-core grids, proves merge order-independence (`denoteGrid_merge_order_independent`), and executes `scf.for` deterministically via `runForTrips`.
+- **Parametric Lean 4 Proofs (`Proofs/*.lean`)**: Projects Deep AST `denoteGridOutput` evaluations to clean mathematical specs across arbitrary symbolic lengths `N` and grid dimensions `gx > 0`.
 
 ---
 
@@ -27,7 +37,7 @@ Machine-checked formal verification workbench for **MLIR Linalg** kernels lowere
 
 ![FlagGems Clamp NaN divergence and MLIR diff](assets/workbench-clamp.png)
 
-*Ascend `arith.maxnumf`/`arith.minnumf` lowering replaces `NaN` with `-0.5`, whereas the original `cmpf une` + `select` preserves `NaN`; at the same time, Lean 4 proves both kernels identical across every finite number in `[-0.5, 0.5]`.*
+*Ascend `arith.maxnumf`/`arith.minnumf` lowering replaces `NaN` with `-0.5`, whereas the original `cmpf une` + `select` preserves `NaN`; at the same time, Lean 4 proves both kernels identical across every finite `QVal` input on arbitrary `(N, gx)`.*
 
 ### 2. Parametric Bounds Proof & `%c128` OOB Detection on `Ascend 2D Diagonal`
 
@@ -37,22 +47,27 @@ Machine-checked formal verification workbench for **MLIR Linalg** kernels lowere
 
 ---
 
-## FlagOS Ascend Verification Suite
+## Verification Suite (8 Cases)
 
-| Case | Mode | Verdict | Verified Property | Lean Proof Module |
+Cases 1–5 use real FlagTree `--triton-to-linalg-incubated` captures from FlagOS / FlagGems (plus an OOB control on `diag`). Cases 6–8 are constructed extensions exercising `scf.for` loop induction, `iter_args` accumulation, and 2-core data-race detection:
+
+| Case | Provenance | Verdict | Verified Property | Lean Proof Module |
 | --- | --- | --- | --- | --- |
-| `flagos_flaggems_clamp` | `pair` | `COUNTEREXAMPLE_OUTPUT_DIFF` | `NaN` drops to `-0.5` on Ascend; finite `QVal` inputs equal | `LinalgVerify.Proofs.FlagOSClamp` |
-| `flagos_ascend_diag` | `single_spec` | `SAFE_AND_SPEC_EQUIVALENT` | Parametric 2D strided bounds + `diagSpec`; catches `%c128` addr `66` OOB | `LinalgVerify.Proofs.FlagOSDiagAscend` |
-| `flagos_flaggems_add` | `pair` | `SAFE_AND_EQUIVALENT` | `x + y = x + y * sitofp(1)` across `FVal` & `MemRef` bounds | `LinalgVerify.Proofs.FlagOSAdd` |
-| `flagos_flaggems_abs` | `pair` | `SAFE_AND_EQUIVALENT` | Structural `math.absf` equivalence & tail bounds | `LinalgVerify.Proofs.FlagOSAbs` |
-| `flagos_flaggems_sub` | `pair` | `SAFE_AND_EQUIVALENT` | `x - y = x - y * sitofp(1)` across `FVal` & `MemRef` bounds | `LinalgVerify.Proofs.FlagOSSub` |
+| `flagos_flaggems_clamp` | Real FlagTree capture | `COUNTEREXAMPLE_OUTPUT_DIFF` | `NaN` drops to `-0.5` on Ascend; finite `QVal` equivalent (`∀ N, gx`) | `LinalgVerify.Proofs.FlagOSClamp` |
+| `flagos_ascend_diag` | Real FlagTree capture (+ OOB control) | `SAFE_AND_SPEC_EQUIVALENT` | Parametric 2D strided bounds + `diagSpec`; catches `%c128` addr `66` OOB | `LinalgVerify.Proofs.FlagOSDiagAscend` |
+| `flagos_flaggems_add` | Real FlagTree capture | `SAFE_AND_EQUIVALENT` | `x + y = x + y * sitofp(1)` across `FVal` (`∀ N, gx`), 2-core & negative controls | `LinalgVerify.Proofs.FlagOSAdd` |
+| `flagos_flaggems_abs` | Real FlagTree capture | `SAFE_AND_EQUIVALENT` | Structural `math.absf` equivalence & tail bounds (`∀ N, gx`) | `LinalgVerify.Proofs.FlagOSAbs` |
+| `flagos_flaggems_sub` | Real FlagTree capture | `SAFE_AND_EQUIVALENT` | `x - y = x - y * sitofp(1)` across `FVal` & `MemRef` bounds (`∀ N, gx`) | `LinalgVerify.Proofs.FlagOSSub` |
+| `flagos_loop_tiled_add` | Loop extension | `SAFE_AND_EQUIVALENT` | Grid-strided `scf.for` loop equivalence (`∀ N, gx > 0`) + mod-partitioned cores | `LinalgVerify.Proofs.FlagOSLoopAdd` |
+| `flagos_loop_reduce_max` | Loop extension | `COUNTEREXAMPLE_OUTPUT_DIFF` | `scf.for iter_args` `NaN` divergence (`1.5` vs `NaN`) + finite `4·k` equivalence | `LinalgVerify.Proofs.FlagOSLoopReduceMax` |
+| `flagos_multicore_race_bug` | Concurrency extension | `DATA_RACE` | Before stride-4 `separated = true` vs after stride-2 write race on `output0[2..3]` | `LinalgVerify.Proofs.FlagOSMulticoreRace` |
 
 ---
 
 ## How Verification Works
 
-1. **`Lean Check` (`VerifyTask.lean`)**: Automatically translates the full parsed MLIR Linalg kernels into Lean 4 and runs concrete probe stores + MemRef bounds checks via `by decide` (also runs live on edits in the Sandbox).
-2. **`Theorem` (`lean/semantics/LinalgVerify/Proofs/*.lean`)**: Machine-checked universal proofs over arbitrary symbolic inputs (`∀ x y : FVal`, `∀ q : QVal`, or arbitrary valid 2D matrix shapes) with `0 sorry` and `0` custom axioms.
+1. **`Lean Check` (`VerifyTask.lean`)**: Automatically lowers the parsed MLIR Linalg kernels into Lean 4 and runs concrete probe stores, `separated` race checks, `.undef` checks, and MemRef bounds checks via `by decide` (also runs live on edits in the Sandbox).
+2. **`Theorem` (`lean/semantics/LinalgVerify/Proofs/*.lean`)**: Machine-checked universal and inductive proofs over auto-generated Deep ASTs (`Generated/*.lean`) and `denoteGridOutput` with `0 sorry` and `0` custom axioms.
 
 ---
 
@@ -61,20 +76,23 @@ Machine-checked formal verification workbench for **MLIR Linalg** kernels lowere
 Requires **Lean 4.23.0** (`lake`) and **Python 3.10+** (standard library only):
 
 ```bash
-# 1. Build the pure Lean 4.23.0 semantics & proofs library
+# 1. Verify auto-generated Deep AST modules match .linalg.mlir sources
+python3 -B tools/gen_ast_modules.py --check
+
+# 2. Build the pure Lean 4.23.0 semantics, generated ASTs, and proofs library
 lake build
 
-# 2. Verify all 5 FlagOS Ascend cases end-to-end
+# 3. Verify all 8 FlagOS Ascend cases end-to-end
 python3 -B tools/verify_demo.py --all
 
-# 3. Launch the interactive local workbench (live Lean 4 + Sandbox)
+# 4. Launch the interactive local workbench (live Lean 4 + Sandbox)
 python3 -B tools/workbench.py --port 8765
 # Open http://127.0.0.1:8765
 
-# 4. Run unit, API, and static export tests
+# 5. Run unit, API, and static export tests
 python3 -B -m unittest discover -s tests -v
 
-# 5. Re-export static GitHub Pages bundle from tools/ui/ into docs/
+# 6. Re-export static GitHub Pages bundle from tools/ui/ into docs/
 python3 -B tools/export_static_demo.py --out docs
 ```
 
@@ -85,12 +103,12 @@ python3 -B tools/export_static_demo.py --out docs
 ```text
 .
 ├── assets/          # Catenaris brand marks (light/dark SVG) & README screenshots
-├── cases/           # 5 FlagOS Huawei Ascend .linalg.mlir cases & SHA-256 manifests
-├── frontend/        # Strict MLIR Linalg parser & Ascend launch ABI binder
-├── lean/            # Pure Lean 4.23.0 semantics (Values, Memory, SmallStep, Denotational) & Proofs/
+├── cases/           # 8 FlagOS Huawei Ascend .linalg.mlir cases & SHA-256 manifests
+├── frontend/        # Strict MLIR Linalg + scf.for parser & Ascend launch ABI binder
+├── lean/            # Pure Lean 4.23.0 semantics (Values, Memory, Syntax, Denotational, DenoteLemmas), Generated/, Proofs/
 ├── python/          # Bounded MemRef/Tensor evaluator & standalone VerifyTask.lean emitter
 ├── specs/           # Architecture and formal semantics documentation
 ├── tests/           # End-to-end Lean, HTTP workbench, and static export tests
-├── tools/           # CLI runner, workbench server, exporter, and UI source (tools/ui/)
+├── tools/           # AST module generator (gen_ast_modules.py), CLI runner, workbench server, exporter, and UI (tools/ui/)
 └── docs/            # GitHub Pages static bundle generated from tools/ui/ + snapshot.json
 ```

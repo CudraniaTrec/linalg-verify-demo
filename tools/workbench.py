@@ -71,6 +71,24 @@ CASE_STORY_META: Dict[str, Dict[str, str]] = {
         "pitch_tag": "Memory Safety + Spec",
         "story": "Proves 2D strided diagonal extraction matches diagSpec and stays inside [0, rows*stride) for any shape, while catching unguarded %c128 OOB at address 66.",
     },
+    "flagos_loop_tiled_add": {
+        "title": "FlagGems Tiled Loop Add",
+        "subtitle": "Parametric (N, gx) scf.for Induction & Disjoint Grid Writes",
+        "pitch_tag": "Parametric Loop Equiv",
+        "story": "Proves lockstep scf.for grid-strided loop equivalence via runForTrips_rel and separated_1d_of_mod_partition for arbitrary symbolic N and grid gx > 0.",
+    },
+    "flagos_loop_reduce_max": {
+        "title": "FlagGems Loop Reduce Max",
+        "subtitle": "scf.for iter_args Accumulation: NaN Bug vs Finite Equiv",
+        "pitch_tag": "Loop NaN Divergence",
+        "story": "Catches NaN loss in scf.for iter_args accumulation (cmpf ogt+une preserves NaN, maxnumf drops NaN to 1.0) while proving parametric k=N/4 finite QVal equivalence.",
+    },
+    "flagos_multicore_race_bug": {
+        "title": "Multi-Core Write Race Bug",
+        "subtitle": "2-Core Stride-2 Collision Caught on output0[2..3]",
+        "pitch_tag": "Data Race Caught",
+        "story": "Compares disjoint 2-core stride-4 writes (%pid * 4) against a buggy stride-2 lowering (%pid * 2) where Core 0 and Core 1 overlap on output0[2..3], caught by denoteGrid separated.",
+    },
 }
 
 

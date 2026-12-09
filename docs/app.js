@@ -81,6 +81,50 @@ const CASE_STORY = {
     leftRegex: /arith\.subf/,
     rightRegex: /(arith\.sitofp|arith\.mulf|arith\.subf)/,
   },
+  flagos_loop_tiled_add: {
+    sideTitle: "loop add",
+    title: "Tiled Loop Add (N, gx)",
+    shortTag: "Loop",
+    tagCls: "tag-ok",
+    suiteSummary: "∀ N, gx scf.for",
+    inputLabel: "x[N], y[N]",
+    origOp: "scf.for (x + y)",
+    ascendOp: "scf.for (x + y * 1)",
+    proofDomain: "∀ N, gx > 0",
+    proofEq: "denoteGrid(B) ≡ denoteGrid(A)",
+    leftNote: "Grid-strided scf.for steps by 4 * gx across arbitrary symbolic length N.",
+    rightNote: "Proved equivalent across all (N, gx > 0) with disjoint core writes.",
+    curatedCaption: "Inductive Lean 4 proof over scf.for (runForTrips_rel) and mod-partitioned cores.",
+    jumpThm: "parametric_loop_grid_equiv",
+    leftRegex: /(scf\.for|arith\.addf)/,
+    rightRegex: /(scf\.for|arith\.mulf|arith\.addf)/,
+  },
+  flagos_loop_reduce_max: {
+    sideTitle: "loop max",
+    title: "Loop Reduce Max",
+    shortTag: "Loop NaN",
+    tagCls: "tag-warn",
+    suiteSummary: "iter_args NaN vs finite",
+    leftNote: "scf.for iter_args with cmpf une+select keeps NaN in the 4-lane accumulator.",
+    rightNote: "Ascend maxnumf drops NaN in the first tile, yet matches on finite 4*k arrays.",
+    curatedCaption: "Proves both sides over scf.for: NaN counterexample and finite 4*k equivalence.",
+    jumpThm: "parametric_loop_finite_equiv",
+    leftRegex: /(scf\.for|arith\.cmpf|scf\.yield)/,
+    rightRegex: /(scf\.for|arith\.maxnumf|scf\.yield)/,
+  },
+  flagos_multicore_race_bug: {
+    sideTitle: "race bug",
+    title: "Multi-Core Write Race",
+    shortTag: "Race",
+    tagCls: "tag-warn",
+    suiteSummary: "2-core write conflict",
+    leftNote: "Disjoint core offsets (%pid * 4) keep Core 0 [0..3] and Core 1 [4..5] separated.",
+    rightNote: "Stride-2 (%pid * 2) causes Core 0 [0..3] and Core 1 [2..5] to collide on output0[2..3].",
+    curatedCaption: "Deep denotation catches concurrent write race in 2-core launch.",
+    jumpThm: "denote_after_2core_race_caught",
+    leftRegex: /(arith\.muli|memref\.subview)/,
+    rightRegex: /(%c2_i32|arith\.muli)/,
+  },
 };
 
 const HUMAN_VERDICT = {
@@ -88,6 +132,8 @@ const HUMAN_VERDICT = {
   SAFE_AND_SPEC_EQUIVALENT: "Bounds Safe",
   COUNTEREXAMPLE_OUTPUT_DIFF: "Output Mismatch",
   BOUNDS_VIOLATION: "OOB Caught",
+  DATA_RACE: "Data Race",
+  UNINITIALIZED_ACCESS: "Undef Escape",
   PARSE_ERROR: "Unsupported Op",
 };
 
@@ -160,7 +206,14 @@ function showToast(message, isError = false) {
 function statusClass(verdict) {
   if (verdict === "SAFE_AND_EQUIVALENT" || verdict === "SAFE_AND_SPEC_EQUIVALENT") return "status-ok";
   if (verdict === "COUNTEREXAMPLE_OUTPUT_DIFF") return "status-warn";
-  if (verdict === "BOUNDS_VIOLATION" || verdict === "PARSE_ERROR") return "status-danger";
+  if (
+    verdict === "BOUNDS_VIOLATION" ||
+    verdict === "DATA_RACE" ||
+    verdict === "UNINITIALIZED_ACCESS" ||
+    verdict === "PARSE_ERROR"
+  ) {
+    return "status-danger";
+  }
   return "status-neutral";
 }
 
@@ -171,13 +224,13 @@ function highlightLine(raw, mode = "mlir") {
   if (mode === "lean" && /^\s*--/.test(raw)) return `<span class="tok-com">${safe}</span>`;
   let out = safe.replace(/(&quot;.*?&quot;)/g, '<span class="tok-str">$1</span>');
   if (mode === "mlir") {
-    out = out.replace(/\b(func\.func|return|module|attributes|scf\.if|linalg\.fill|memref\.reinterpret_cast|memref\.alloc|memref\.subview|memref\.copy|bufferization\.to_tensor|bufferization\.materialize_in_destination|tensor\.empty|tensor\.extract_slice|arith\.[a-z_]+|math\.[a-z_]+)\b/g, '<span class="tok-op">$1</span>');
+    out = out.replace(/\b(func\.func|return|module|attributes|scf\.if|scf\.for|scf\.yield|linalg\.fill|memref\.reinterpret_cast|memref\.alloc|memref\.subview|memref\.copy|bufferization\.to_tensor|bufferization\.materialize_in_destination|tensor\.empty|tensor\.extract_slice|arith\.[a-z_]+|math\.[a-z_]+)\b/g, '<span class="tok-op">$1</span>');
     out = out.replace(/(%[A-Za-z0-9_]+)/g, '<span class="tok-ssa">$1</span>');
     out = out.replace(/\b(memref&lt;[^&gt;]+&gt;|tensor&lt;[^&gt;]+&gt;|f32|i32|i64|i8|i1|index)\b/g, '<span class="tok-ty">$1</span>');
     out = out.replace(/(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?)\b/g, '<span class="tok-num">$1</span>');
   } else if (mode === "lean") {
     out = out.replace(/\b(import|open|namespace|end|def|abbrev|theorem|lemma|structure|inductive|match|with|by|let|if|then|else|fun|set_option)\b/g, '<span class="tok-kw">$1</span>');
-    out = out.replace(/\b(decide|omega|simp|exact|have|rw|KernelFunc|Env|BufferStore|ExecState|MemRefView|ElemVal|FVal|QVal|denoteOutput|diagSpec|listBeq)\b/g, '<span class="tok-op">$1</span>');
+    out = out.replace(/\b(decide|omega|simp|exact|have|rw|KernelFunc|Env|BufferStore|CoreState|CoreEffect|MemRefView|ElemVal|FVal|QVal|denoteOutput|denoteGrid|denoteGridOutput|GridPairEquivAt|GridPairCounterexampleAt|runForTrips|separated|diagSpec|listBeq)\b/g, '<span class="tok-op">$1</span>');
     out = out.replace(/\b(\.[A-Za-z0-9_]+)\b/g, '<span class="tok-ty">$1</span>');
   }
   return out;
@@ -285,12 +338,15 @@ function renderCaseSidebar() {
   });
 }
 
-function formatVecText(arr) {
+function formatVecText(arr, compact = false) {
   const items = (arr || []).map((v) => (String(v).toLowerCase() === "nan" ? "NaN" : String(v)));
+  if (compact && items.length > 4) {
+    return `[${items.slice(0, 3).join(", ")}, \u2026] (${items.length})`;
+  }
   return `[${items.join(", ")}]`;
 }
 
-function renderClampSvg(inVec, beforeOut, afterOut) {
+function renderClampSvg(inVec, beforeOut, afterOut, opts = {}) {
   const isDark = document.documentElement.dataset.theme === "dark";
   const boxFill = isDark ? "#0f1217" : "#f5f5f2";
   const boxStroke = isDark ? "#2c3342" : "#d8d8cf";
@@ -302,12 +358,15 @@ function renderClampSvg(inVec, beforeOut, afterOut) {
   const errFill = isDark ? "rgba(248, 113, 113, 0.14)" : "#fef1f1";
   const errStroke = isDark ? "#f87171" : "#dc2626";
 
-  const inLabel = formatVecText(inVec);
-  const beforeLabel = formatVecText(beforeOut);
-  const afterLabel = formatVecText(afterOut);
+  const inLabel = opts.inText || formatVecText(inVec, (inVec || []).length > 4);
+  const beforeLabel = formatVecText(beforeOut, (beforeOut || []).length > 4);
+  const afterLabel = formatVecText(afterOut, (afterOut || []).length > 4);
+  const origOpLabel = opts.origOp || "cmpf une";
+  const ascendOpLabel = opts.ascendOp || "maxnumf";
+  const opX = opts.opX || 304;
 
   return `
-    <svg class="clamp-svg" viewBox="0 0 600 108" xmlns="http://www.w3.org/2000/svg" aria-label="Clamp NaN branch comparison">
+    <svg class="clamp-svg" viewBox="0 0 600 108" xmlns="http://www.w3.org/2000/svg" aria-label="NaN branch comparison">
       <rect x="2" y="27" width="166" height="54" rx="6" fill="${boxFill}" stroke="${boxStroke}" stroke-width="1.2" />
       <text x="14" y="46" fill="${textMuted}" font-size="13" font-weight="600" font-family="Plus Jakarta Sans, sans-serif">Input</text>
       <text x="14" y="68" fill="${textInk}" font-size="13" font-weight="600" font-family="JetBrains Mono, monospace">${esc(inLabel)}</text>
@@ -319,13 +378,51 @@ function renderClampSvg(inVec, beforeOut, afterOut) {
 
       <rect x="224" y="4" width="374" height="44" rx="6" fill="${warnFill}" stroke="${warnStroke}" stroke-width="1.2" />
       <text x="236" y="31" fill="${warnStroke}" font-size="13" font-weight="600" font-family="Plus Jakarta Sans, sans-serif">Original</text>
-      <text x="304" y="31" fill="${textMuted}" font-size="13" font-family="JetBrains Mono, monospace">cmpf une</text>
-      <text x="586" y="31" text-anchor="end" fill="${warnStroke}" font-size="13" font-weight="600" font-family="JetBrains Mono, monospace">&#8594; ${esc(beforeLabel)}</text>
+      <text x="${opX}" y="31" fill="${textMuted}" font-size="12" font-family="JetBrains Mono, monospace">${esc(origOpLabel)}</text>
+      <text x="586" y="31" text-anchor="end" fill="${warnStroke}" font-size="12" font-weight="600" font-family="JetBrains Mono, monospace">&#8594; ${esc(beforeLabel)}</text>
 
       <rect x="224" y="60" width="374" height="44" rx="6" fill="${errFill}" stroke="${errStroke}" stroke-width="1.2" />
       <text x="236" y="87" fill="${errStroke}" font-size="13" font-weight="600" font-family="Plus Jakarta Sans, sans-serif">Ascend</text>
-      <text x="304" y="87" fill="${textMuted}" font-size="13" font-family="JetBrains Mono, monospace">maxnumf</text>
-      <text x="586" y="87" text-anchor="end" fill="${errStroke}" font-size="13" font-weight="600" font-family="JetBrains Mono, monospace">&#8594; ${esc(afterLabel)}</text>
+      <text x="${opX}" y="87" fill="${textMuted}" font-size="12" font-family="JetBrains Mono, monospace">${esc(ascendOpLabel)}</text>
+      <text x="586" y="87" text-anchor="end" fill="${errStroke}" font-size="12" font-weight="600" font-family="JetBrains Mono, monospace">&#8594; ${esc(afterLabel)}</text>
+    </svg>
+  `;
+}
+
+function renderRaceSvg() {
+  const isDark = document.documentElement.dataset.theme === "dark";
+  const boxFill = isDark ? "#0f1217" : "#f5f5f2";
+  const boxStroke = isDark ? "#2c3342" : "#d8d8cf";
+  const textInk = isDark ? "#f3f4f6" : "#111315";
+  const textMuted = isDark ? "#9ca3af" : "#555b65";
+  const c0Fill = isDark ? "rgba(52, 211, 153, 0.16)" : "#edf8f2";
+  const c0Stroke = isDark ? "#34d399" : "#0d7a49";
+  const c1Fill = isDark ? "rgba(96, 165, 250, 0.16)" : "#eff6ff";
+  const c1Stroke = isDark ? "#60a5fa" : "#1d4ed8";
+  const raceFill = isDark ? "rgba(248, 113, 113, 0.22)" : "#fde4e4";
+  const raceStroke = isDark ? "#f87171" : "#dc2626";
+
+  const slots = [0, 1, 2, 3, 4, 5].map((i) => {
+    const x = 154 + i * 72;
+    const isCollision = i === 2 || i === 3;
+    const fill = isCollision ? raceFill : i < 2 ? c0Fill : c1Fill;
+    const stroke = isCollision ? raceStroke : i < 2 ? c0Stroke : c1Stroke;
+    const labelColor = isCollision ? raceStroke : textInk;
+    const tag = isCollision ? "W0 & W1" : i < 2 ? "Core 0" : "Core 1";
+    return `
+      <rect x="${x}" y="14" width="66" height="54" rx="6" fill="${fill}" stroke="${stroke}" stroke-width="${isCollision ? 1.8 : 1.2}" />
+      <text x="${x + 33}" y="35" text-anchor="middle" fill="${labelColor}" font-size="13" font-weight="700" font-family="JetBrains Mono, monospace">out[${i}]</text>
+      <text x="${x + 33}" y="55" text-anchor="middle" fill="${labelColor}" font-size="11" font-weight="600" font-family="Plus Jakarta Sans, sans-serif">${tag}</text>
+    `;
+  }).join("");
+
+  return `
+    <svg class="clamp-svg" viewBox="0 0 600 108" xmlns="http://www.w3.org/2000/svg" aria-label="2-core stride-2 write collision">
+      <rect x="2" y="14" width="138" height="54" rx="6" fill="${boxFill}" stroke="${boxStroke}" stroke-width="1.2" />
+      <text x="14" y="36" fill="${textMuted}" font-size="12" font-weight="600" font-family="Plus Jakarta Sans, sans-serif">Ascend 2-Core</text>
+      <text x="14" y="56" fill="${textInk}" font-size="13" font-weight="600" font-family="JetBrains Mono, monospace">%pid * 2</text>
+      ${slots}
+      <text x="154" y="92" fill="${raceStroke}" font-size="12" font-weight="600" font-family="JetBrains Mono, monospace">Core 0 writes [0..3] &#8745; Core 1 writes [2..5] = {2, 3} &#183; separated = false</text>
     </svg>
   `;
 }
@@ -340,8 +437,8 @@ function renderPairMatchSvg(inputLabel, origOp, ascendOp, beforeOut, afterOut) {
   const okFill = isDark ? "rgba(52, 211, 153, 0.14)" : "#edf8f2";
   const okStroke = isDark ? "#34d399" : "#0d7a49";
 
-  const beforeLabel = beforeOut ? formatVecText(beforeOut) : "Matched";
-  const afterLabel = afterOut ? formatVecText(afterOut) : "Matched";
+  const beforeLabel = beforeOut ? formatVecText(beforeOut, true) : "Matched";
+  const afterLabel = afterOut ? formatVecText(afterOut, true) : "Matched";
 
   return `
     <svg class="clamp-svg" viewBox="0 0 600 108" xmlns="http://www.w3.org/2000/svg" aria-label="Lowering output match">
@@ -356,13 +453,13 @@ function renderPairMatchSvg(inputLabel, origOp, ascendOp, beforeOut, afterOut) {
 
       <rect x="202" y="4" width="396" height="44" rx="6" fill="${okFill}" stroke="${okStroke}" stroke-width="1.2" />
       <text x="214" y="31" fill="${okStroke}" font-size="13" font-weight="600" font-family="Plus Jakarta Sans, sans-serif">Original</text>
-      <text x="282" y="31" fill="${textMuted}" font-size="13" font-family="JetBrains Mono, monospace">${esc(origOp)}</text>
-      <text x="586" y="31" text-anchor="end" fill="${okStroke}" font-size="13" font-weight="600" font-family="JetBrains Mono, monospace">&#8594; ${esc(beforeLabel)}</text>
+      <text x="282" y="31" fill="${textMuted}" font-size="12" font-family="JetBrains Mono, monospace">${esc(origOp)}</text>
+      <text x="586" y="31" text-anchor="end" fill="${okStroke}" font-size="12" font-weight="600" font-family="JetBrains Mono, monospace">&#8594; ${esc(beforeLabel)}</text>
 
       <rect x="202" y="60" width="396" height="44" rx="6" fill="${okFill}" stroke="${okStroke}" stroke-width="1.2" />
       <text x="214" y="87" fill="${okStroke}" font-size="13" font-weight="600" font-family="Plus Jakarta Sans, sans-serif">Ascend</text>
-      <text x="282" y="87" fill="${textMuted}" font-size="13" font-family="JetBrains Mono, monospace">${esc(ascendOp)}</text>
-      <text x="586" y="87" text-anchor="end" fill="${okStroke}" font-size="13" font-weight="600" font-family="JetBrains Mono, monospace">&#8594; ${esc(afterLabel)}</text>
+      <text x="282" y="87" fill="${textMuted}" font-size="12" font-family="JetBrains Mono, monospace">${esc(ascendOp)}</text>
+      <text x="586" y="87" text-anchor="end" fill="${okStroke}" font-size="12" font-weight="600" font-family="JetBrains Mono, monospace">&#8594; ${esc(afterLabel)}</text>
     </svg>
   `;
 }
@@ -425,13 +522,13 @@ function renderEvidenceStrip(c, live) {
   const container = qs("#evidenceStrip");
   const story = CASE_STORY[c.case_id] || {};
 
-  if (c.case_id === "flagos_flaggems_clamp") {
-    const cx = live?.screener?.counterexample || {
-      inputs: { input0: ["nan", "0.0", "0.0"] },
-      before_out: ["nan", "0.0", "0.0"],
-      after_out: ["-0.5", "0.0", "0.0"],
-    };
+  if (c.case_id === "flagos_flaggems_clamp" || c.case_id === "flagos_loop_reduce_max") {
+    const isLoop = c.case_id === "flagos_loop_reduce_max";
+    const cx = live?.screener?.counterexample || (isLoop
+      ? { inputs: { input0: ["nan", "0.0", "0.0", "0.0", "1.5", "0.0", "0.0", "0.0"] }, before_out: ["nan", "0.0", "0.0", "0.0"], after_out: ["1.5", "0.0", "0.0", "0.0"] }
+      : { inputs: { input0: ["nan", "0.0", "0.0"] }, before_out: ["nan", "0.0", "0.0"], after_out: ["-0.5", "0.0", "0.0"] });
     const inVec = cx.inputs.input0 || [];
+    const svgOpts = isLoop ? { inText: "[NaN, 0, \u2026] (8)", origOp: "scf.for cmpf", ascendOp: "scf.for maxnumf", opX: 298 } : {};
     container.innerHTML = `
       <div class="clamp-strip-body">
         <div class="finding-card finding-warn">
@@ -439,17 +536,17 @@ function renderEvidenceStrip(c, live) {
             <span class="finding-title">NaN Counterexample</span>
             <button id="jumpClampDiffBtn" class="link-btn" type="button">Inspect IR ↓</button>
           </div>
-          ${renderClampSvg(inVec, cx.before_out, cx.after_out)}
+          ${renderClampSvg(inVec, cx.before_out, cx.after_out, svgOpts)}
           <p class="card-note">${esc(story.leftNote || "")}</p>
         </div>
 
         <div class="finding-card finding-ok">
           <div class="finding-head">
-            <span class="finding-title">Finite Inputs</span>
+            <span class="finding-title">${isLoop ? "Finite 4\u00b7k Inputs" : "Finite Inputs"}</span>
             <button id="jumpClampThmBtn" class="link-btn" type="button">Theorem ↓</button>
           </div>
           <div class="proof-tile-body">
-            <span class="proof-eq mono">∀ x ∈ [-0.5, 0.5]</span>
+            <span class="proof-eq mono">${isLoop ? "\u2200 k, x : QVal\u2074\u1d4f" : "\u2200 x \u2208 [-0.5, 0.5]"}</span>
             <span class="val-ok">Original(x) = Ascend(x)</span>
           </div>
           <p class="card-note">${esc(story.rightNote || "")}</p>
@@ -458,6 +555,36 @@ function renderEvidenceStrip(c, live) {
     `;
     qs("#jumpClampDiffBtn").addEventListener("click", () => jumpToSubtabAndHighlight("diff"));
     qs("#jumpClampThmBtn").addEventListener("click", () => jumpToSubtabAndHighlight("curated", story.jumpThm));
+    return;
+  }
+
+  if (c.case_id === "flagos_multicore_race_bug") {
+    container.innerHTML = `
+      <div class="clamp-strip-body">
+        <div class="finding-card finding-danger">
+          <div class="finding-head">
+            <span class="finding-title">Write-Write Race</span>
+            <button id="jumpRaceDiffBtn" class="link-btn" type="button">Inspect IR ↓</button>
+          </div>
+          ${renderRaceSvg()}
+          <p class="card-note">${esc(story.rightNote || "")}</p>
+        </div>
+
+        <div class="finding-card finding-ok">
+          <div class="finding-head">
+            <span class="finding-title">Original (Stride 4)</span>
+            <button id="jumpRaceThmBtn" class="link-btn" type="button">Theorem ↓</button>
+          </div>
+          <div class="proof-tile-body">
+            <span class="proof-eq mono">Core 0 [0..3] \u2225 Core 1 [4..5]</span>
+            <span class="val-ok">separated = true</span>
+          </div>
+          <p class="card-note">${esc(story.leftNote || "")}</p>
+        </div>
+      </div>
+    `;
+    qs("#jumpRaceDiffBtn").addEventListener("click", () => jumpToSubtabAndHighlight("diff"));
+    qs("#jumpRaceThmBtn").addEventListener("click", () => jumpToSubtabAndHighlight("curated", story.jumpThm));
     return;
   }
 
@@ -570,7 +697,13 @@ function renderWorkbench() {
     right: rightKeySet.size ? Math.min(...rightKeySet) : 0,
   };
 
-  const rightKeyClass = c.case_id === "flagos_flaggems_clamp" || c.case_id === "flagos_ascend_diag" ? "line-key-bug" : "line-key-right";
+  const rightKeyClass =
+    c.case_id === "flagos_flaggems_clamp" ||
+    c.case_id === "flagos_ascend_diag" ||
+    c.case_id === "flagos_loop_reduce_max" ||
+    c.case_id === "flagos_multicore_race_bug"
+      ? "line-key-bug"
+      : "line-key-right";
   qs("#leftCodeView").innerHTML = renderCodeLines(leftText, "mlir", leftKeySet, "line-key-left", false);
   qs("#rightCodeView").innerHTML = renderCodeLines(rightText, "mlir", rightKeySet, rightKeyClass, false);
 
@@ -814,7 +947,7 @@ async function verifyAllLive() {
     renderSuite();
     window.scrollTo({ top: 0, behavior: "smooth" });
     flashElement(qs("#kpiStrip"));
-    showToast(`Verified all ${data.case_count}/5 cases in ${data.elapsed_sec}s`);
+    showToast(`Verified all ${data.case_count} cases in ${data.elapsed_sec}s`);
     await fetchRuns();
   } catch (err) {
     showToast(err.message, true);
@@ -1045,7 +1178,7 @@ async function boot() {
     }
 
     if (!liveReady) {
-      const snapResp = await fetch("./snapshot.json?v=7");
+      const snapResp = await fetch("./snapshot.json?v=8");
       if (!snapResp.ok) throw new Error("Neither live API nor ./snapshot.json is reachable.");
       const snap = await snapResp.json();
       state.staticMode = true;

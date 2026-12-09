@@ -1,0 +1,54 @@
+{
+  "schema": "linalg-verify-case-v1",
+  "case_id": "flagos_loop_reduce_max",
+  "mode": "pair",
+  "origin": "FlagOS/FlagGems -> Ascend scf.for iter_args reduce-max",
+  "description": "Tiled scf.for iter_args max reduction: cmpf+une+select vs maxnumf (NaN divergence, finite loop equiv)",
+  "expected_verdict": "COUNTEREXAMPLE_OUTPUT_DIFF",
+  "proof_module": "LinalgVerify.Proofs.FlagOSLoopReduceMax",
+  "buffers": {
+    "input0": {
+      "dtype": "torch.float32",
+      "storage_elements": 8,
+      "shape": [8],
+      "stride": [1],
+      "storage_offset": 0
+    },
+    "output0": {
+      "dtype": "torch.float32",
+      "storage_elements": 4,
+      "shape": [4],
+      "stride": [1],
+      "storage_offset": 0
+    }
+  },
+  "inputs": ["input0"],
+  "outputs": {
+    "output0": {
+      "shape": [4],
+      "stride": [1],
+      "storage_offset": 0,
+      "buffer": "output0"
+    }
+  },
+  "before": {
+    "mlir_path": "before.linalg.mlir",
+    "mlir_sha256": "cdf773d8bea66d1fc1c5ff4056adc40d617a028181fb6a8080d6d46cbb815be1",
+    "grid": [1, 1, 1],
+    "arguments": [
+      {"buffer": "input0", "offset": 0, "type": "*fp32"},
+      {"buffer": "output0", "offset": 0, "type": "*fp32"},
+      {"value": 8, "type": "i32"}
+    ]
+  },
+  "after": {
+    "mlir_path": "after.linalg.mlir",
+    "mlir_sha256": "7c9fdbaa0ad3f44f9ad8b27059e9276c519444557983237242d07dda1c0b53e4",
+    "grid": [1, 1, 1],
+    "arguments": [
+      {"buffer": "input0", "offset": 0, "type": "*fp32"},
+      {"buffer": "output0", "offset": 0, "type": "*fp32"},
+      {"value": 8, "type": "i32"}
+    ]
+  }
+}

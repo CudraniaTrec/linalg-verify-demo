@@ -102,6 +102,15 @@ _MATERIALIZE_RE = re.compile(
     r"^bufferization\.materialize_in_destination\s+(?P<src>%[A-Za-z0-9_]+)\s+in(?:\s+writable)?\s+(?P<dst>%[A-Za-z0-9_]+)\s*:\s*(?P<ty>.+?)\s*$"
 )
 _SCF_IF_RE = re.compile(r"^scf\.if\s+(?P<cond>%[A-Za-z0-9_]+)\s*\{\s*$")
+_SCF_FOR_RE = re.compile(
+    r"^(?:(?P<dst>%[A-Za-z0-9_]+)\s*=\s*)?scf\.for\s+"
+    r"(?P<iv>%[A-Za-z0-9_]+)\s*=\s*(?P<lb>%[A-Za-z0-9_]+|-?\d+)\s+to\s+"
+    r"(?P<ub>%[A-Za-z0-9_]+|-?\d+)\s+step\s+(?P<step>%[A-Za-z0-9_]+|-?\d+)"
+    r"(?:\s+iter_args\((?P<acc>%[A-Za-z0-9_]+)\s*=\s*(?P<init>%[A-Za-z0-9_]+)\)\s*->\s*\((?P<rty>[^)]+)\))?\s*\{\s*$"
+)
+_SCF_YIELD_RE = re.compile(
+    r"^scf\.yield(?:\s+(?P<val>%[A-Za-z0-9_]+)\s*:\s*(?P<ty>.+?))?\s*$"
+)
 _SCF_END_RE = re.compile(r"^\}(?:\s*\{(?P<attrs>[^}]*)\})?\s*$")
 
 
@@ -175,8 +184,11 @@ def _parse_attrs(raw: Optional[str]) -> HuaweiAttrs:
     )
 
 
-def _parse_stmts(lines: List[str], start_idx: int, dialects: set) -> tuple[List[Stmt], int, Optional[str]]:
+def _parse_stmts(
+    lines: List[str], start_idx: int, dialects: set
+) -> tuple[List[Stmt], int, Optional[str], Optional[str]]:
     stmts: List[Stmt] = []
+    yield_var: Optional[str] = None
     i = start_idx
     while i < len(lines):
         raw = lines[i]
@@ -186,18 +198,44 @@ def _parse_stmts(lines: List[str], start_idx: int, dialects: set) -> tuple[List[
         if not line or line.startswith("//"):
             continue
         if m := _SCF_END_RE.match(line):
-            return stmts, i, m.group("attrs")
+            return stmts, i, m.group("attrs"), yield_var
+        if m := _SCF_YIELD_RE.match(line):
+            dialects.add("scf")
+            yield_var = m.group("val")
+            continue
         if line == "return":
             dialects.add("func")
             stmts.append(Stmt(op="return", line=lineno))
             continue
         if m := _SCF_IF_RE.match(line):
             dialects.add("scf")
-            body, i, end_attrs = _parse_stmts(lines, i, dialects)
+            body, i, end_attrs, _ = _parse_stmts(lines, i, dialects)
             unlikely = bool(end_attrs and "hivm.unlikely_condition" in end_attrs)
             if unlikely:
                 dialects.add("hivm")
             stmts.append(Stmt(op="scf.if", args={"cond": m.group("cond"), "then": body, "unlikely": unlikely}, line=lineno))
+            continue
+        if m := _SCF_FOR_RE.match(line):
+            dialects.add("scf")
+            body, i, _, yvar = _parse_stmts(lines, i, dialects)
+            stmts.append(
+                Stmt(
+                    op="scf.for",
+                    dst=m.group("dst"),
+                    args={
+                        "iv": m.group("iv"),
+                        "lb": m.group("lb"),
+                        "ub": m.group("ub"),
+                        "step": m.group("step"),
+                        "acc": m.group("acc"),
+                        "init": m.group("init"),
+                        "rty": m.group("rty"),
+                        "body": body,
+                        "yield": yvar,
+                    },
+                    line=lineno,
+                )
+            )
             continue
         if m := _CONST_RE.match(line):
             dialects.add("arith")
@@ -268,7 +306,7 @@ def _parse_stmts(lines: List[str], start_idx: int, dialects: set) -> tuple[List[
             stmts.append(Stmt(op="bufferization.materialize_in_destination", args={"src": m.group("src"), "dst": m.group("dst")}, line=lineno))
             continue
         raise UnsupportedMLIRError(f"Unsupported MLIR op at line {lineno}: {line}")
-    return stmts, i, None
+    return stmts, i, None, yield_var
 
 
 def parse_linalg_mlir(text: str) -> KernelFunc:
@@ -285,7 +323,7 @@ def parse_linalg_mlir(text: str) -> KernelFunc:
             dialects.add("func")
             params = _parse_params(m.group("params"))
             attrs = _parse_attrs(m.group("attrs"))
-            body, _, _ = _parse_stmts(lines, i, dialects)
+            body, _, _, _ = _parse_stmts(lines, i, dialects)
             return KernelFunc(
                 name=m.group("name"),
                 params=params,

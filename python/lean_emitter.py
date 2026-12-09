@@ -56,6 +56,16 @@ def _build_var_map(kf: KernelFunc) -> Dict[str, int]:
                 nxt += 1
             if s.op == "scf.if":
                 _visit(s.args["then"])
+            elif s.op == "scf.for":
+                iv = str(s.args["iv"])
+                if iv not in vmap:
+                    vmap[iv] = nxt
+                    nxt += 1
+                acc = s.args.get("acc")
+                if acc and str(acc) not in vmap:
+                    vmap[str(acc)] = nxt
+                    nxt += 1
+                _visit(s.args["body"])
 
     _visit(kf.body)
     return vmap
@@ -128,6 +138,23 @@ def _emit_stmt(s: Stmt, vmap: Dict[str, int], indent: str = "    ") -> str:
         unlikely = "true" if a["unlikely"] else "false"
         inner = ",\n".join(_emit_stmt(sub, vmap, indent + "  ") for sub in a["then"])
         return f"{indent}.scfIf {vmap[a['cond']]} [\n{inner}\n{indent}] {unlikely}"
+    if op == "scf.for":
+        dst_str = "none" if s.dst is None else f"(some {vmap[s.dst]})"
+        iv_str = str(vmap[str(a["iv"])])
+        lb_str = _emit_int_op(str(a["lb"]), vmap)
+        ub_str = _emit_int_op(str(a["ub"]), vmap)
+        step_str = _emit_int_op(str(a["step"]), vmap)
+        iter_str = (
+            "none"
+            if not a.get("acc")
+            else f"(some ({vmap[str(a['acc'])]}, {vmap[str(a['init'])]}))"
+        )
+        yield_str = "none" if not a.get("yield") else f"(some {vmap[str(a['yield'])]})"
+        inner = ",\n".join(_emit_stmt(sub, vmap, indent + "  ") for sub in a["body"])
+        return (
+            f"{indent}.scfFor {dst_str} {iv_str} {lb_str} {ub_str} {step_str} "
+            f"{iter_str} [\n{inner}\n{indent}] {yield_str}"
+        )
     if op == "tensor.extract_slice":
         return (
             f"{indent}.tensorExtractSlice {vmap[s.dst]} {vmap[a['src']]} "
@@ -167,6 +194,13 @@ def emit_kernel_def(def_name: str, kf: KernelFunc, vmap: Dict[str, int]) -> str:
         f"  , body := [\n{body_block}\n    ]\n"
         f"  }}\n"
     )
+
+
+def _emit_grid_and_pid(side: KernelSide) -> tuple[str, tuple[int, int, int]]:
+    gx, gy, gz = side.grid
+    nparams = len(side.kernel.params)
+    pid_vars = (nparams - 3, nparams - 2, nparams - 1)
+    return f"{{ gx := {gx}, gy := {gy}, gz := {gz} }}", pid_vars
 
 
 def _emit_env_def(
@@ -232,6 +266,40 @@ def _run_lake_lean(task_file: Path, linalg_root: Path, proof_module: str | None)
     }
 
 
+def _lean_f32_list(elems: List[str], cap: int) -> str:
+    padded = [elems[i % len(elems)] for i in range(cap)]
+    return "[" + ", ".join(f".f32 ({e})" for e in padded) + "]"
+
+
+def _build_pair_store_defs(pkg: CasePackage, bmap: Dict[str, int]) -> List[str]:
+    out: List[str] = []
+    if set(pkg.inputs) == {"input0", "input1"}:
+        cap0 = int(pkg.buffers["input0"]["storage_elements"])
+        cap1 = int(pkg.buffers["input1"]["storage_elements"])
+        pat0 = ["FVal.ofInt (-2)", "FVal.zero", "FVal.ofInt 3"]
+        pat1 = ["FVal.ofInt 1", "FVal.ofInt (-4)", "FVal.ofInt 2"]
+        out.append(_emit_store_def("finiteStore", pkg, {
+            "input0": _lean_f32_list(pat0, cap0),
+            "input1": _lean_f32_list(pat1, cap1),
+        }, bmap))
+        nan0 = _lean_f32_list([".nan", ".posInf", "FVal.zero"], cap0)
+        nan1 = _lean_f32_list(["FVal.one", "FVal.zero", "FVal.one"], cap1)
+        out.append(_emit_store_def("nanStore", pkg, {"input0": nan0, "input1": nan1}, bmap))
+    else:
+        cap0 = int(pkg.buffers["input0"]["storage_elements"])
+        pat0 = ["FVal.ofInt (-1)", ".finite QVal.half", "FVal.ofInt 2"]
+        nan_elems = [".nan"] + ["FVal.zero"] * max(0, cap0 - 1)
+        if cap0 >= 5:
+            nan_elems[4] = "FVal.one"
+        out.append(_emit_store_def("finiteStore", pkg, {
+            "input0": _lean_f32_list(pat0, cap0),
+        }, bmap))
+        out.append(_emit_store_def("nanStore", pkg, {
+            "input0": "[" + ", ".join(f".f32 {e}" for e in nan_elems) + "]",
+        }, bmap))
+    return out
+
+
 def emit_and_check_lean(pkg: CasePackage, out_dir: Path, linalg_root: Path) -> Dict[str, object]:
     """Emit standalone Lean 4 verification task from parsed Ascend Linalg IR and run `lake env lean`."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -255,65 +323,120 @@ def emit_and_check_lean(pkg: CasePackage, out_dir: Path, linalg_root: Path) -> D
         lines.append(emit_kernel_def("afterKernel", pkg.after.kernel, va))
         lines.append(_emit_env_def("beforeEnv", pkg.before, pkg.buffers, vb, bmap))
         lines.append(_emit_env_def("afterEnv", pkg.after, pkg.buffers, va, bmap))
+        pair_stores = _build_pair_store_defs(pkg, bmap)
+        lines.append(pair_stores[0])
+        if set(pkg.inputs) != {"input0", "input1"}:
+            lines.append(pair_stores[1])
 
-        if set(pkg.inputs) == {"input0", "input1"}:
-            lines.append(_emit_store_def("finiteStore", pkg, {
-                "input0": "[.f32 (FVal.ofInt (-2)), .f32 FVal.zero, .f32 (FVal.ofInt 3)]",
-                "input1": "[.f32 (FVal.ofInt 1), .f32 (FVal.ofInt (-4)), .f32 (FVal.ofInt 2)]",
-            }, bmap))
-        else:
-            lines.append(_emit_store_def("finiteStore", pkg, {
-                "input0": "[.f32 (FVal.ofInt (-1)), .f32 (.finite QVal.half), .f32 (FVal.ofInt 2)]",
-            }, bmap))
-            lines.append(_emit_store_def("nanStore", pkg, {
-                "input0": "[.f32 .nan, .f32 FVal.zero, .f32 FVal.zero]",
-            }, bmap))
-
+        b_grid, b_pid = _emit_grid_and_pid(pkg.before)
+        a_grid, a_pid = _emit_grid_and_pid(pkg.after)
         lines.extend([
+            f"def beforeGrid : GridDim := {b_grid}",
+            f"def afterGrid : GridDim := {a_grid}",
+            "",
             "def sameOutput (s0 : BufferStore) : Bool :=",
-            f"  match denoteOutput beforeKernel beforeEnv s0 {out_bid}, denoteOutput afterKernel afterEnv s0 {out_bid} with",
+            f"  match denoteGridOutput beforeKernel beforeGrid (bindCorePid beforeEnv {b_pid[0]} {b_pid[1]} {b_pid[2]}) s0 {out_bid},",
+            f"        denoteGridOutput afterKernel afterGrid (bindCorePid afterEnv {a_pid[0]} {a_pid[1]} {a_pid[2]}) s0 {out_bid} with",
             "  | .ok ob, .ok oa => listBeq ob oa",
             "  | _, _ => false",
             "",
-            "theorem emitted_finite_probe_equiv : sameOutput finiteStore = true := by decide",
+            "abbrev curatedOrderIndependent := @LinalgVerify.denoteGrid_merge_order_independent",
             "",
         ])
-        if pkg.case_id == "flagos_flaggems_clamp":
+        if pkg.expected_verdict == "DATA_RACE":
             lines.extend([
+                "def beforeSucceeds (s0 : BufferStore) : Bool :=",
+                f"  match denoteGridOutput beforeKernel beforeGrid (bindCorePid beforeEnv {b_pid[0]} {b_pid[1]} {b_pid[2]}) s0 {out_bid} with",
+                "  | .ok _ => true",
+                "  | .error _ => false",
+                "",
+                "def afterCatchesRace (s0 : BufferStore) : Bool :=",
+                f"  match denoteGridOutput afterKernel afterGrid (bindCorePid afterEnv {a_pid[0]} {a_pid[1]} {a_pid[2]}) s0 {out_bid} with",
+                "  | .error (.dataRace _ _ _ _) => true",
+                "  | _ => false",
+                "",
+                "theorem emitted_before_safe : beforeSucceeds finiteStore = true := by decide",
+                "theorem emitted_after_race_caught : afterCatchesRace finiteStore = true := by decide",
+                f"abbrev curatedBeforeSafe := @_root_.{pkg.proof_module}.denote_before_2core_safe",
+                f"abbrev curatedAfterRaceCaught := @_root_.{pkg.proof_module}.denote_after_2core_race_caught",
+                "",
+            ])
+        elif pkg.case_id == "flagos_flaggems_clamp":
+            lines.extend([
+                "theorem emitted_finite_probe_equiv : sameOutput finiteStore = true := by decide",
                 "theorem emitted_nan_probe_diff : sameOutput nanStore = false := by decide",
                 f"abbrev curatedUniversalFinite := @_root_.{pkg.proof_module}.finite_inputs_equivalent",
+                f"abbrev curatedDenoteFiniteEquiv := @_root_.{pkg.proof_module}.denote_finite_equiv",
+                f"abbrev curatedParametricFinite := @_root_.{pkg.proof_module}.parametric_grid_finite_equiv",
                 f"abbrev curatedNanWitness := @_root_.{pkg.proof_module}.nan_counterexample_diff",
+                f"abbrev curatedDenoteNanWitness := @_root_.{pkg.proof_module}.denote_nan_counterexample",
+                "",
+            ])
+        elif pkg.case_id == "flagos_loop_reduce_max":
+            lines.extend([
+                "theorem emitted_finite_probe_equiv : sameOutput finiteStore = true := by decide",
+                "theorem emitted_nan_probe_diff : sameOutput nanStore = false := by decide",
+                f"abbrev curatedDenoteFiniteEquiv := @_root_.{pkg.proof_module}.denote_finite_equiv",
+                f"abbrev curatedLoopFiniteEquiv := @_root_.{pkg.proof_module}.parametric_loop_finite_equiv",
+                f"abbrev curatedDenoteNanWitness := @_root_.{pkg.proof_module}.denote_nan_counterexample",
+                "",
+            ])
+        elif pkg.case_id == "flagos_flaggems_add":
+            lines.extend([
+                "theorem emitted_finite_probe_equiv : sameOutput finiteStore = true := by decide",
+                f"abbrev curatedUniversalSym := @_root_.{pkg.proof_module}.universal_symbolic_equiv",
+                f"abbrev curatedDenoteEquiv := @_root_.{pkg.proof_module}.universal_denote_equiv",
+                f"abbrev curatedDenote2CoreEquiv := @_root_.{pkg.proof_module}.denote_2core_equiv",
+                f"abbrev curatedParametricGridEquiv := @_root_.{pkg.proof_module}.parametric_grid_denote_equiv",
+                f"abbrev curatedDataRaceCaught := @_root_.{pkg.proof_module}.data_race_caught",
+                f"abbrev curatedUndefEscapeCaught := @_root_.{pkg.proof_module}.undef_escape_caught",
+                "",
+            ])
+        elif pkg.case_id == "flagos_loop_tiled_add":
+            lines.extend([
+                "theorem emitted_finite_probe_equiv : sameOutput finiteStore = true := by decide",
+                f"abbrev curatedDenoteEquiv := @_root_.{pkg.proof_module}.universal_denote_equiv",
+                f"abbrev curatedParametricLoopGridEquiv := @_root_.{pkg.proof_module}.parametric_loop_grid_equiv",
                 "",
             ])
         else:
             lines.extend([
+                "theorem emitted_finite_probe_equiv : sameOutput finiteStore = true := by decide",
                 f"abbrev curatedUniversalSym := @_root_.{pkg.proof_module}.universal_symbolic_equiv",
+                f"abbrev curatedDenoteEquiv := @_root_.{pkg.proof_module}.universal_denote_equiv",
+                f"abbrev curatedParametricGridEquiv := @_root_.{pkg.proof_module}.parametric_grid_denote_equiv",
                 "",
             ])
     else:
         assert pkg.kernel is not None
         vk = _build_var_map(pkg.kernel.kernel)
+        k_grid, k_pid = _emit_grid_and_pid(pkg.kernel)
         lines.append(emit_kernel_def("ascendDiagKernel", pkg.kernel.kernel, vk))
         lines.append(_emit_env_def("diagEnv", pkg.kernel, pkg.buffers, vk, bmap))
         lines.append(_emit_store_def("diagStore", pkg, {
             "input0": "(List.range 60).map (fun (i : Nat) => .i32 (100 + Int.ofNat i))",
         }, bmap))
         lines.extend([
+            f"def diagGrid : GridDim := {k_grid}",
+            "",
             "def diagMatchesSpec : Bool :=",
-            f"  match denoteOutput ascendDiagKernel diagEnv diagStore {out_bid} with",
+            f"  match denoteGridOutput ascendDiagKernel diagGrid (bindCorePid diagEnv {k_pid[0]} {k_pid[1]} {k_pid[2]}) diagStore {out_bid} with",
             "  | .ok out => out == ((diagSpec ((List.range 60).map (fun (i : Nat) => 100 + Int.ofNat i)) 6 10 10 6).map .i32)",
             "  | .error _ => false",
             "",
             "theorem emitted_diag_safe_and_matches_spec : diagMatchesSpec = true := by decide",
             f"abbrev curatedParametricSafety := @_root_.{pkg.proof_module}.parametric_diag_read_in_bounds",
+            f"abbrev curatedDenoteSpec := @_root_.{pkg.proof_module}.denote_diag_matches_spec",
+            f"abbrev curatedDenoteOobCaught := @_root_.{pkg.proof_module}.denote_diag_oob_caught",
             "",
         ])
         if pkg.oob_control is not None:
             vo = _build_var_map(pkg.oob_control.kernel)
+            o_grid, o_pid = _emit_grid_and_pid(pkg.oob_control)
             lines.append(emit_kernel_def("ascendDiagOobKernel", pkg.oob_control.kernel, vo))
             lines.extend([
                 "def diagOobFails : Bool :=",
-                f"  match denoteOutput ascendDiagOobKernel diagEnv diagStore {out_bid} with",
+                f"  match denoteGridOutput ascendDiagOobKernel {o_grid} (bindCorePid diagEnv {o_pid[0]} {o_pid[1]} {o_pid[2]}) diagStore {out_bid} with",
                 "  | .error (.outOfBounds _ _ _ _) => true",
                 "  | _ => false",
                 "",
@@ -352,26 +475,14 @@ def emit_and_check_custom_lean(
         lines.append(_emit_env_def("beforeEnv", pkg.before, pkg.buffers, vb, bmap))
         lines.append(_emit_env_def("afterEnv", pkg.after, pkg.buffers, va, bmap))
 
-        if set(pkg.inputs) == {"input0", "input1"}:
-            lines.append(_emit_store_def("finiteStore", pkg, {
-                "input0": "[.f32 (FVal.ofInt (-2)), .f32 FVal.zero, .f32 (FVal.ofInt 3)]",
-                "input1": "[.f32 (FVal.ofInt 1), .f32 (FVal.ofInt (-4)), .f32 (FVal.ofInt 2)]",
-            }, bmap))
-            lines.append(_emit_store_def("nanStore", pkg, {
-                "input0": "[.f32 .nan, .f32 .posInf, .f32 FVal.zero]",
-                "input1": "[.f32 FVal.one, .f32 FVal.zero, .f32 FVal.one]",
-            }, bmap))
-        else:
-            lines.append(_emit_store_def("finiteStore", pkg, {
-                "input0": "[.f32 (FVal.ofInt (-1)), .f32 (.finite QVal.half), .f32 (FVal.ofInt 2)]",
-            }, bmap))
-            lines.append(_emit_store_def("nanStore", pkg, {
-                "input0": "[.f32 .nan, .f32 FVal.zero, .f32 FVal.zero]",
-            }, bmap))
+        lines.extend(_build_pair_store_defs(pkg, bmap))
 
+        b_grid, b_pid = _emit_grid_and_pid(pkg.before)
+        a_grid, a_pid = _emit_grid_and_pid(pkg.after)
         lines.extend([
             "def sameOutput (s0 : BufferStore) : Bool :=",
-            f"  match denoteOutput beforeKernel beforeEnv s0 {out_bid}, denoteOutput afterKernel afterEnv s0 {out_bid} with",
+            f"  match denoteGridOutput beforeKernel {b_grid} (bindCorePid beforeEnv {b_pid[0]} {b_pid[1]} {b_pid[2]}) s0 {out_bid},",
+            f"        denoteGridOutput afterKernel {a_grid} (bindCorePid afterEnv {a_pid[0]} {a_pid[1]} {a_pid[2]}) s0 {out_bid} with",
             "  | .ok ob, .ok oa => listBeq ob oa",
             "  | _, _ => false",
             "",
@@ -396,12 +507,19 @@ def emit_and_check_custom_lean(
                     "theorem custom_finite_probe_diff : sameOutput finiteStore = false := by decide",
                     "",
                 ])
-        elif verdict == "BOUNDS_VIOLATION":
+        elif verdict in {"BOUNDS_VIOLATION", "UNINITIALIZED_ACCESS", "DATA_RACE"}:
+            err_pat = (
+                "(.dataRace _ _ _ _)"
+                if verdict == "DATA_RACE"
+                else "(.uninitializedAccess _ _ _)"
+                if verdict == "UNINITIALIZED_ACCESS"
+                else "(.outOfBounds _ _ _ _)"
+            )
             if screen_result.get("before_error"):
                 lines.extend([
                     "def customBeforeOob : Bool :=",
-                    f"  match denoteOutput beforeKernel beforeEnv finiteStore {out_bid} with",
-                    "  | .error (.outOfBounds _ _ _ _) => true",
+                    f"  match denoteGridOutput beforeKernel {b_grid} (bindCorePid beforeEnv {b_pid[0]} {b_pid[1]} {b_pid[2]}) finiteStore {out_bid} with",
+                    f"  | .error {err_pat} => true",
                     "  | _ => false",
                     "theorem custom_before_oob_caught : customBeforeOob = true := by decide",
                     "",
@@ -409,8 +527,8 @@ def emit_and_check_custom_lean(
             if screen_result.get("after_error"):
                 lines.extend([
                     "def customAfterOob : Bool :=",
-                    f"  match denoteOutput afterKernel afterEnv finiteStore {out_bid} with",
-                    "  | .error (.outOfBounds _ _ _ _) => true",
+                    f"  match denoteGridOutput afterKernel {a_grid} (bindCorePid afterEnv {a_pid[0]} {a_pid[1]} {a_pid[2]}) finiteStore {out_bid} with",
+                    f"  | .error {err_pat} => true",
                     "  | _ => false",
                     "theorem custom_after_oob_caught : customAfterOob = true := by decide",
                     "",
@@ -418,6 +536,7 @@ def emit_and_check_custom_lean(
     else:
         assert pkg.kernel is not None
         vk = _build_var_map(pkg.kernel.kernel)
+        k_grid, k_pid = _emit_grid_and_pid(pkg.kernel)
         lines.append(emit_kernel_def("customKernel", pkg.kernel.kernel, vk))
         lines.append(_emit_env_def("customEnv", pkg.kernel, pkg.buffers, vk, bmap))
         lines.append(_emit_store_def("customStore", pkg, {
@@ -426,17 +545,24 @@ def emit_and_check_custom_lean(
         if verdict == "SAFE_AND_SPEC_EQUIVALENT":
             lines.extend([
                 "def customDiagMatchesSpec : Bool :=",
-                f"  match denoteOutput customKernel customEnv customStore {out_bid} with",
+                f"  match denoteGridOutput customKernel {k_grid} (bindCorePid customEnv {k_pid[0]} {k_pid[1]} {k_pid[2]}) customStore {out_bid} with",
                 "  | .ok out => out == ((diagSpec ((List.range 60).map (fun (i : Nat) => 100 + Int.ofNat i)) 6 10 10 6).map .i32)",
                 "  | .error _ => false",
                 "theorem custom_diag_safe_and_matches_spec : customDiagMatchesSpec = true := by decide",
                 "",
             ])
-        elif verdict == "BOUNDS_VIOLATION":
+        elif verdict in {"BOUNDS_VIOLATION", "UNINITIALIZED_ACCESS", "DATA_RACE"}:
+            err_pat = (
+                "(.dataRace _ _ _ _)"
+                if verdict == "DATA_RACE"
+                else "(.uninitializedAccess _ _ _)"
+                if verdict == "UNINITIALIZED_ACCESS"
+                else "(.outOfBounds _ _ _ _)"
+            )
             lines.extend([
                 "def customKernelOob : Bool :=",
-                f"  match denoteOutput customKernel customEnv customStore {out_bid} with",
-                "  | .error (.outOfBounds _ _ _ _) => true",
+                f"  match denoteGridOutput customKernel {k_grid} (bindCorePid customEnv {k_pid[0]} {k_pid[1]} {k_pid[2]}) customStore {out_bid} with",
+                f"  | .error {err_pat} => true",
                 "  | _ => false",
                 "theorem custom_kernel_oob_caught : customKernelOob = true := by decide",
                 "",

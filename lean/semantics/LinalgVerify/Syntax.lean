@@ -58,6 +58,9 @@ inductive Stmt where
   | tensorOri (dst lhs rhs : VarId)
   | tensorSelect (dst cond tVal fVal : VarId)
   | scfIf (cond : VarId) (thenBody : List Stmt) (unlikely : Bool)
+  | scfFor (dst : Option VarId) (iv : VarId) (lb ub step : IntOperand)
+      (iterArg : Option (VarId × VarId))
+      (body : List Stmt) (yieldVar : Option VarId)
   | tensorExtractSlice (dst src : VarId) (offset size : IntOperand) (stride : Nat)
   | bufMaterialize (srcTensor dstMem : VarId)
   | ret

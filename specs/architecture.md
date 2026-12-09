@@ -18,28 +18,29 @@ The framework is designed around two goals:
                   │
                   ▼
      [ frontend/parser.py & package.py ]
+       - Parses standard MLIR Linalg + `scf.if` / `scf.for` (`iter_args`, `scf.yield`)
        - Rejects unknown dialect ops (UnsupportedMLIRError)
        - Extracts Huawei ABI attributes (SyncBlockLockArgIdx, WorkspaceArgIdx,
          mix_mode, parallel_mode, global_kernel)
        - Binds Ascend launch ABI: [Lock, Workspace] + program args + [grid_xyz, pid_xyz]
                   │
-        ┌─────────┴──────────┐
-        ▼                    ▼
-[ python/evaluator.py ]  [ python/lean_emitter.py ]
-  Fast probe screener      Generates VerifyTask.lean
-  - Bounded views          - Imports LinalgVerify + LinalgVerify.Proofs.*
-  - IEEE special probes    - Runs `lake env lean` kernel check
-  - Captures witnesses     - Links concrete `decide` checks + curated universal proofs
+        ┌─────────┴───────────────────────┐
+        ▼                                 ▼
+[ python/evaluator.py ]          [ python/lean_emitter.py & tools/gen_ast_modules.py ]
+  Fast probe screener              Generates LinalgVerify/Generated/*.lean & VerifyTask.lean
+  - Bounded views & scf.for        - Auto-generated Deep ASTs checked against .linalg.mlir
+  - IEEE special probes            - Runs `lake env lean` kernel check
+  - Multi-core separated check     - Links concrete checks + parametric inductive proofs
 ```
 
 ## Comparison with `frameworks/ttir/`
 
 | Dimension | `frameworks/ttir/` | `frameworks/linalg/` |
 |---|---|---|
-| Target IR level | Triton IR (`tt.load`, `tt.store`, `tt.make_range`, block pointers) | MLIR Linalg (`linalg.fill`, `memref.reinterpret_cast`, `memref.subview`, `memref.copy`, `bufferization.*`, `tensor.extract_slice`, `arith.*`, `math.*`, `scf.if`) |
-| Memory model | Pointer-offset loads/stores with masks | Explicit `(bufId, offset, sizes, strides)` `MemRefView` + heap `memref.alloc` + value-semantic `TensorVal` |
+| Target IR level | Triton IR (`tt.load`, `tt.store`, `tt.make_range`, block pointers) | MLIR Linalg (`linalg.fill`, `memref.reinterpret_cast`, `memref.subview`, `memref.copy`, `bufferization.*`, `tensor.extract_slice`, `arith.*`, `math.*`, `scf.if`, `scf.for`) |
+| Memory model | Pointer-offset loads/stores with masks | Explicit `(bufId, offset, sizes, strides)` `MemRefView` + core-private UB (`memref.alloc`) + shared `gm` + multi-core `separated` / `mergeEffects` |
 | Ascend ABI handling | Not Ascend-specific | First-class support for FlagTree Ascend header attributes and `(SyncBlockLock, Workspace, ..., grid_xyz, pid_xyz)` calling convention |
-| Proof trust base | Lean 4.23.0 + Python VC/SMT | Pure Lean 4.23.0 kernel (0 `axiom`, 0 `sorry`) + Python pre-screener |
+| Proof trust base | Lean 4.23.0 + Python VC/SMT | Pure Lean 4.23.0 kernel (0 `axiom`, 0 `sorry`) + auto-generated `Generated/*.lean` ASTs + Python pre-screener |
 | Output location | `.local/runs/<owner>/<run>/` | `.local/runs/linalg/<run>/` |
 
 ## Huawei Ascend Dialect Strategy
@@ -48,21 +49,20 @@ The framework is designed around two goals:
 
 Phase 1 targets real `.linalg.mlir` outputs emitted by FlagTree's `--triton-to-linalg-incubated` pass on FlagOS kernels before full Ascend NPU codegen:
 
-- Parses and executes standard MLIR dialects (`func`, `arith`, `math`, `memref`, `tensor`, `bufferization`, `linalg`, `scf`).
+- Parses and executes standard MLIR dialects (`func`, `arith`, `math`, `memref`, `tensor`, `bufferization`, `linalg`, `scf`, including `scf.if` and `scf.for` with `iter_args`/`scf.yield`).
 - Parses Huawei Ascend function attributes: `SyncBlockLockArgIdx`, `WorkspaceArgIdx`, `mix_mode`, `parallel_mode`, `global_kernel`.
 - Recognizes `tt.divisibility` / `tt.tensor_kind` argument metadata and `hivm.unlikely_condition` annotations on `scf.if` tail guards.
-- Enforces strict bounds on `memref.subview` + `memref.copy`, `bufferization.to_tensor`, `linalg.fill`, `tensor.extract_slice`, and `bufferization.materialize_in_destination`.
+- Enforces strict bounds, uninitialized `.undef` checks, and multi-core `separated` write-race checks across `memref.subview` + `memref.copy`, `bufferization.to_tensor`, `linalg.fill`, `tensor.extract_slice`, and `bufferization.materialize_in_destination`.
 
 ### Phase 2 (Planned Extension: `hfusion` & `hivm`)
 
-Future increments remain cleanly isolated to extensions of `frontend/parser.py`, `lean/semantics/LinalgVerify/Syntax.lean`, and `lean/semantics/LinalgVerify/SmallStep.lean`:
+Future increments remain cleanly isolated to extensions of `frontend/parser.py`, `lean/semantics/LinalgVerify/Syntax.lean`, and `lean/semantics/LinalgVerify/Denotational.lean`:
 
 - **`hfusion.*` dialect**: Kernel fusion regions, multi-op generic elementwise/reduction fusion, and layout annotations before buffer scheduling.
 - **`hivm.*` dialect**: Explicit Da Vinci memory spaces (`gm`, `ub`, `l1`), DMA copy instructions (`hivm.hir.load` / `hivm.hir.store`), synchronization barriers (`SyncBlockLock`), and vectorized/cube core dispatch (`mix_mode = "aiv"` vs `"aic"`).
-- **Automated symbolic lifting / SMT**: Lower `SmallStep` traces over symbolic shapes into parametric Lean obligations or Z3 VCs beyond the curated universal theorems.
+- **Automated symbolic lifting / SMT**: Synthesize parametric Deep-to-Shallow bridge theorems and loop invariants directly from `Generated/*.lean` + `DenoteLemmas.lean` across arbitrary shapes without manual per-op tactic scripts.
 
 ## Trust Boundary & Limitations
 
-- Emitted `VerifyTask.lean` proofs verify the parsed IR model on concrete finite and special-value (`NaN`) probe stores via Lean 4 kernel reduction (`decide`), and link to curated parametric/universal Lean theorems proved in `LinalgVerify.Proofs.*`.
-- Curated universal theorems state properties over explicit denotational characterizations in `LinalgVerify.Proofs.*` (e.g., arbitrary rationals in `clamp`, arbitrary matrix dimensions `(rows, cols, stride)` in `diag`), rather than an automated IR-to-universal extractor for arbitrary loop nests.
-- Source Triton-to-MLIR compiler pass faithfulness and physical Ascend NPU runtime behavior (rounding modes, Da Vinci hardware execution) are outside the Phase 1 checked IR model boundary.
+- The Lean semantics adopts **Deep Embedding (`Syntax.lean` AST + single trusted `denoteGrid` / `denoteStmt` evaluator in `Denotational.lean`) paired with auto-generated `LinalgVerify.Generated.*` ASTs and kernel-checked Shallow/inductive projections** in `LinalgVerify.Proofs.*`. `tools/gen_ast_modules.py --check` enforces that every `Generated/*.lean` module matches `parser.py` + `lean_emitter.py` output verbatim; curated proofs prove inside Lean 4 that `denoteGridOutput` matches simplified mathematical Shallow specifications across symbolic values, `scf.for` loops (`runForTrips_rel`), and parametric multi-core grids (`(N, gx)`), alongside universal order-independence (`DenoteLemmas.denoteGrid_merge_order_independent`).
+- Source Triton-to-MLIR compiler pass faithfulness, `±0` sign bits on floats, and physical Ascend NPU runtime behavior (rounding modes, hardware scheduling beyond separated footprints) are outside the current checked IR model boundary.

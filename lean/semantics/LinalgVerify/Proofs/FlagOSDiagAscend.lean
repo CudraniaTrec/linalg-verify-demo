@@ -8,9 +8,38 @@
     3. Concrete OOB failure when tail-block clamping (`%16`) is omitted (`kernel_oob_bug`).
 -/
 
-import LinalgVerify.Denotational
+import LinalgVerify.Generated.FlagOSDiagAscend
+import LinalgVerify.DenoteLemmas
 
 namespace LinalgVerify.Proofs.FlagOSDiagAscend
+
+open LinalgVerify
+
+abbrev kernelKernel : KernelFunc := LinalgVerify.Generated.FlagOSDiagAscend.kernelKernel
+abbrev kernelEnv : Env := LinalgVerify.Generated.FlagOSDiagAscend.kernelEnv
+abbrev kernelGrid : GridDim := LinalgVerify.Generated.FlagOSDiagAscend.kernelGrid
+abbrev oobKernel : KernelFunc := LinalgVerify.Generated.FlagOSDiagAscend.oobKernel
+abbrev oobEnv : Env := LinalgVerify.Generated.FlagOSDiagAscend.oobEnv
+abbrev oobGrid : GridDim := LinalgVerify.Generated.FlagOSDiagAscend.oobGrid
+
+def diagStore : BufferStore := [
+  (0, List.replicate 4 (.i32 0)),
+  (1, List.replicate 4 (.i32 0)),
+  (2, (List.range 60).map (fun (i : Nat) => .i32 (100 + Int.ofNat i))),
+  (3, List.replicate 6 (.i32 0))
+]
+
+set_option maxRecDepth 2048 in
+theorem denote_diag_matches_spec :
+    denoteGridOutput kernelKernel kernelGrid (bindCorePid kernelEnv 10 11 12) diagStore 3 =
+    .ok ((diagSpec ((List.range 60).map (fun (i : Nat) => 100 + Int.ofNat i)) 6 10 10 6).map .i32) := by
+  rfl
+
+set_option maxRecDepth 2048 in
+theorem denote_diag_oob_caught :
+    denoteGridOutput oobKernel oobGrid (bindCorePid oobEnv 10 11 12) diagStore 3 =
+    .error (.outOfBounds "memref.copy(src)" 2 66 60) := by
+  rfl
 
 def tailBound (limit base blockSize : Nat) : Nat :=
   min (base + blockSize) (max limit base) - base

@@ -301,14 +301,19 @@ theorem clamp_finite_equiv (lo hi x : QVal) (hle : QVal.ble lo hi = true) :
 
 end FVal
 
-/-- Unified runtime scalar element value. -/
+/-- Unified runtime scalar element value (`.undef` marks uninitialized alloc/empty lanes). -/
 inductive ElemVal where
   | f32 (v : FVal)
   | i32 (v : Int)
   | i64 (v : Int)
   | idx (v : Int)
   | bool (b : Bool)
+  | undef
   deriving Repr, DecidableEq
+
+def ElemVal.isUndef : ElemVal → Bool
+  | .undef => true
+  | _ => false
 
 /-- Pure value-domain tensor (`tensor<sizes x dtype>`). -/
 structure TensorVal where

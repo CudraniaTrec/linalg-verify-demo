@@ -1,0 +1,65 @@
+{
+  "schema": "linalg-verify-case-v1",
+  "case_id": "flagos_loop_tiled_add",
+  "mode": "pair",
+  "origin": "FlagOS/FlagGems -> Ascend grid-strided scf.for tiled add",
+  "description": "Grid-strided scf.for tiled add (before fused vs after alpha=1) across N=10, grid=(2,1,1)",
+  "expected_verdict": "SAFE_AND_EQUIVALENT",
+  "proof_module": "LinalgVerify.Proofs.FlagOSLoopAdd",
+  "buffers": {
+    "input0": {
+      "dtype": "torch.float32",
+      "storage_elements": 10,
+      "shape": [10],
+      "stride": [1],
+      "storage_offset": 0
+    },
+    "input1": {
+      "dtype": "torch.float32",
+      "storage_elements": 10,
+      "shape": [10],
+      "stride": [1],
+      "storage_offset": 0
+    },
+    "output0": {
+      "dtype": "torch.float32",
+      "storage_elements": 10,
+      "shape": [10],
+      "stride": [1],
+      "storage_offset": 0
+    }
+  },
+  "inputs": ["input0", "input1"],
+  "outputs": {
+    "output0": {
+      "shape": [10],
+      "stride": [1],
+      "storage_offset": 0,
+      "buffer": "output0"
+    }
+  },
+  "before": {
+    "mlir_path": "before.linalg.mlir",
+    "mlir_sha256": "76d77a799fee8ba1a4d687cb7ddffcdd1f89154b3bb54bc7d308344cb1f216d1",
+    "grid": [2, 1, 1],
+    "arguments": [
+      {"buffer": "input0", "offset": 0, "type": "*fp32"},
+      {"buffer": "input1", "offset": 0, "type": "*fp32"},
+      {"buffer": "output0", "offset": 0, "type": "*fp32"},
+      {"value": 10, "type": "i32"}
+    ]
+  },
+  "after": {
+    "mlir_path": "after.linalg.mlir",
+    "mlir_sha256": "3e338b73f15a57508e5fa469ad378381a64b7362f829ca40de006440eb1223fa",
+    "grid": [2, 1, 1],
+    "arguments": [
+      {"buffer": "input0", "offset": 0, "type": "*fp32"},
+      {"buffer": "input1", "offset": 0, "type": "*fp32"},
+      {"value": 1, "type": "i32"},
+      {"buffer": "output0", "offset": 0, "type": "*fp32"},
+      {"value": 10, "type": "i32"},
+      {"value": 0, "type": "i32"}
+    ]
+  }
+}

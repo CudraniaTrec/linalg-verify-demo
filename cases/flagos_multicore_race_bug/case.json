@@ -1,0 +1,63 @@
+{
+  "schema": "linalg-verify-case-v1",
+  "case_id": "flagos_multicore_race_bug",
+  "mode": "pair",
+  "origin": "FlagOS/FlagGems -> Ascend 2-core stride lowering bug",
+  "description": "2-core add (before disjoint stride-4 vs after buggy stride-2 causing write-write dataRace at output0[2])",
+  "expected_verdict": "DATA_RACE",
+  "proof_module": "LinalgVerify.Proofs.FlagOSMulticoreRace",
+  "buffers": {
+    "input0": {
+      "dtype": "torch.float32",
+      "storage_elements": 6,
+      "shape": [6],
+      "stride": [1],
+      "storage_offset": 0
+    },
+    "input1": {
+      "dtype": "torch.float32",
+      "storage_elements": 6,
+      "shape": [6],
+      "stride": [1],
+      "storage_offset": 0
+    },
+    "output0": {
+      "dtype": "torch.float32",
+      "storage_elements": 6,
+      "shape": [6],
+      "stride": [1],
+      "storage_offset": 0
+    }
+  },
+  "inputs": ["input0", "input1"],
+  "outputs": {
+    "output0": {
+      "shape": [6],
+      "stride": [1],
+      "storage_offset": 0,
+      "buffer": "output0"
+    }
+  },
+  "before": {
+    "mlir_path": "before.linalg.mlir",
+    "mlir_sha256": "510f2f2f023f141e773d1ff32b20e4b697180d417055ad4d4a91ba7dc080db19",
+    "grid": [2, 1, 1],
+    "arguments": [
+      {"buffer": "input0", "offset": 0, "type": "*fp32"},
+      {"buffer": "input1", "offset": 0, "type": "*fp32"},
+      {"buffer": "output0", "offset": 0, "type": "*fp32"},
+      {"value": 6, "type": "i32"}
+    ]
+  },
+  "after": {
+    "mlir_path": "after.linalg.mlir",
+    "mlir_sha256": "6959b8692220e15390857e301f57b694b28ea36eec4c052b9b10a7caebdcd0f2",
+    "grid": [2, 1, 1],
+    "arguments": [
+      {"buffer": "input0", "offset": 0, "type": "*fp32"},
+      {"buffer": "input1", "offset": 0, "type": "*fp32"},
+      {"buffer": "output0", "offset": 0, "type": "*fp32"},
+      {"value": 6, "type": "i32"}
+    ]
+  }
+}
