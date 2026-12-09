@@ -63,7 +63,7 @@ def export_static_site(out_dir: Path, runs_dir: Path | None = None) -> Path:
     }
 
     add_case = next(c for c in cases if c["case_id"] == "flagos_flaggems_add")
-    diag_case = next(c for c in cases if c["case_id"] == "flagos_ascend_diag")
+    diag_oob_case = next(c for c in cases if c["case_id"] == "flagos_ascend_diag_oob_bug")
 
     preset_specs = [
         {
@@ -83,8 +83,9 @@ def export_static_site(out_dir: Path, runs_dir: Path | None = None) -> Path:
         {
             "id": "oob_diag",
             "label": "Inject diag %c128 OOB",
-            "base_case_id": "flagos_ascend_diag",
-            "kernel_mlir": diag_case["oob_control"]["mlir_text"],
+            "base_case_id": "flagos_ascend_diag_oob_bug",
+            "before_mlir": diag_oob_case["before"]["mlir_text"],
+            "after_mlir": diag_oob_case["after"]["mlir_text"],
         },
         {
             "id": "unknown_op",

@@ -67,9 +67,15 @@ CASE_STORY_META: Dict[str, Dict[str, str]] = {
     },
     "flagos_ascend_diag": {
         "title": "Ascend 2D-to-1D Diagonal",
-        "subtitle": "Parametric Strided Bounds + Tail OOB Bug Control",
-        "pitch_tag": "Memory Safety + Spec",
-        "story": "Proves 2D strided diagonal extraction matches diagSpec and stays inside [0, rows*stride) for any shape, while catching unguarded %c128 OOB at address 66.",
+        "subtitle": "Dead-Fill Elimination Equivalence & Parametric Strided Bounds",
+        "pitch_tag": "Proved Safe + Equiv",
+        "story": "Proves guarded diagonal extraction matches dead-fill-eliminated after kernel on 6x10 inputs and stays strictly within [0, rows*stride) for any valid matrix shape.",
+    },
+    "flagos_ascend_diag_oob_bug": {
+        "title": "Ascend 2D Diagonal OOB Bug",
+        "subtitle": "Guarded %16 Slice vs Unguarded %c128 Out-of-Bounds Bug",
+        "pitch_tag": "OOB Bug Caught",
+        "story": "Compares guarded diagonal extraction against an unguarded %c128 lowering that reads input0[66] out of bounds [0, 60).",
     },
     "flagos_loop_tiled_add": {
         "title": "FlagGems Tiled Loop Add",

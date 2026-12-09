@@ -287,6 +287,10 @@ def _build_pair_store_defs(pkg: CasePackage, bmap: Dict[str, int]) -> List[str]:
         out.append(_emit_store_def("nanStore", pkg, {"input0": nan0, "input1": nan1}, bmap))
     else:
         cap0 = int(pkg.buffers["input0"]["storage_elements"])
+        if "int" in str(pkg.buffers["input0"]["dtype"]):
+            return [_emit_store_def("finiteStore", pkg, {
+                "input0": f"(List.range {cap0}).map (fun (i : Nat) => .i32 (100 + Int.ofNat i))",
+            }, bmap)]
         pat0 = ["FVal.ofInt (-1)", ".finite QVal.half", "FVal.ofInt 2"]
         nan_elems = [".nan"] + ["FVal.zero"] * max(0, cap0 - 1)
         if cap0 >= 5:
@@ -325,7 +329,7 @@ def emit_and_check_lean(pkg: CasePackage, out_dir: Path, linalg_root: Path) -> D
         lines.append(_emit_env_def("afterEnv", pkg.after, pkg.buffers, va, bmap))
         pair_stores = _build_pair_store_defs(pkg, bmap)
         lines.append(pair_stores[0])
-        if set(pkg.inputs) != {"input0", "input1"}:
+        if set(pkg.inputs) != {"input0", "input1"} and len(pair_stores) > 1:
             lines.append(pair_stores[1])
 
         b_grid, b_pid = _emit_grid_and_pid(pkg.before)
@@ -359,6 +363,33 @@ def emit_and_check_lean(pkg: CasePackage, out_dir: Path, linalg_root: Path) -> D
                 "theorem emitted_after_race_caught : afterCatchesRace finiteStore = true := by decide",
                 f"abbrev curatedBeforeSafe := @_root_.{pkg.proof_module}.denote_before_2core_safe",
                 f"abbrev curatedAfterRaceCaught := @_root_.{pkg.proof_module}.denote_after_2core_race_caught",
+                "",
+            ])
+        elif pkg.expected_verdict == "BOUNDS_VIOLATION":
+            lines.extend([
+                "def beforeSucceeds (s0 : BufferStore) : Bool :=",
+                f"  match denoteGridOutput beforeKernel beforeGrid (bindCorePid beforeEnv {b_pid[0]} {b_pid[1]} {b_pid[2]}) s0 {out_bid} with",
+                "  | .ok _ => true",
+                "  | .error _ => false",
+                "",
+                "def afterCatchesOob (s0 : BufferStore) : Bool :=",
+                f"  match denoteGridOutput afterKernel afterGrid (bindCorePid afterEnv {a_pid[0]} {a_pid[1]} {a_pid[2]}) s0 {out_bid} with",
+                "  | .error (.outOfBounds _ _ _ _) => true",
+                "  | _ => false",
+                "",
+                "theorem emitted_before_safe : beforeSucceeds finiteStore = true := by decide",
+                "theorem emitted_after_oob_caught : afterCatchesOob finiteStore = true := by decide",
+                f"abbrev curatedBeforeSafe := @_root_.{pkg.proof_module}.denote_before_diag_safe",
+                f"abbrev curatedAfterOobCaught := @_root_.{pkg.proof_module}.denote_after_oob_caught",
+                f"abbrev curatedOobWitness := @_root_.{pkg.proof_module}.unguarded_c128_oob_witness",
+                "",
+            ])
+        elif pkg.case_id == "flagos_ascend_diag":
+            lines.extend([
+                "theorem emitted_finite_probe_equiv : sameOutput finiteStore = true := by decide",
+                f"abbrev curatedDenoteEquiv := @_root_.{pkg.proof_module}.denote_diag_pair_equiv",
+                f"abbrev curatedDenoteSpec := @_root_.{pkg.proof_module}.denote_diag_matches_spec",
+                f"abbrev curatedParametricSafety := @_root_.{pkg.proof_module}.parametric_diag_read_in_bounds",
                 "",
             ])
         elif pkg.case_id == "flagos_flaggems_clamp":
@@ -475,7 +506,8 @@ def emit_and_check_custom_lean(
         lines.append(_emit_env_def("beforeEnv", pkg.before, pkg.buffers, vb, bmap))
         lines.append(_emit_env_def("afterEnv", pkg.after, pkg.buffers, va, bmap))
 
-        lines.extend(_build_pair_store_defs(pkg, bmap))
+        pair_stores = _build_pair_store_defs(pkg, bmap)
+        lines.extend(pair_stores)
 
         b_grid, b_pid = _emit_grid_and_pid(pkg.before)
         a_grid, a_pid = _emit_grid_and_pid(pkg.after)
@@ -488,11 +520,10 @@ def emit_and_check_custom_lean(
             "",
         ])
         if verdict == "SAFE_AND_EQUIVALENT":
-            lines.extend([
-                "theorem custom_finite_probe_equiv : sameOutput finiteStore = true := by decide",
-                "theorem custom_special_probe_equiv : sameOutput nanStore = true := by decide",
-                "",
-            ])
+            lines.append("theorem custom_finite_probe_equiv : sameOutput finiteStore = true := by decide")
+            if len(pair_stores) > 1:
+                lines.append("theorem custom_special_probe_equiv : sameOutput nanStore = true := by decide")
+            lines.append("")
         elif verdict == "COUNTEREXAMPLE_OUTPUT_DIFF":
             cx = screen_result.get("counterexample") or {}
             probe_name = cx.get("probe", "") if isinstance(cx, dict) else ""

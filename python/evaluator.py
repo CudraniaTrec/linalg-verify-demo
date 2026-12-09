@@ -437,6 +437,8 @@ def _pair_probes(pkg: CasePackage) -> List[Tuple[str, Dict[str, List[Any]]]]:
             ("special_ieee", {"input0": nan0[:cap0], "input1": ones1[:cap1]}),
         ]
     cap0 = int(pkg.buffers["input0"]["storage_elements"])
+    if "int" in str(pkg.buffers["input0"]["dtype"]):
+        return [("int_matrix", {"input0": [100 + i for i in range(cap0)]})]
     if cap0 == 3:
         return [
             ("finite_mixed", {"input0": [-1.25, 0.25, 2.0]}),

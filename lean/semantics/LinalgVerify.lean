@@ -8,6 +8,7 @@ import LinalgVerify.Generated.FlagOSAbs
 import LinalgVerify.Generated.FlagOSSub
 import LinalgVerify.Generated.FlagOSClamp
 import LinalgVerify.Generated.FlagOSDiagAscend
+import LinalgVerify.Generated.FlagOSDiagOobBug
 import LinalgVerify.Generated.FlagOSLoopAdd
 import LinalgVerify.Generated.FlagOSLoopReduceMax
 import LinalgVerify.Generated.FlagOSMulticoreRace
@@ -16,6 +17,7 @@ import LinalgVerify.Proofs.FlagOSAbs
 import LinalgVerify.Proofs.FlagOSSub
 import LinalgVerify.Proofs.FlagOSClamp
 import LinalgVerify.Proofs.FlagOSDiagAscend
+import LinalgVerify.Proofs.FlagOSDiagOobBug
 import LinalgVerify.Proofs.FlagOSLoopAdd
 import LinalgVerify.Proofs.FlagOSLoopReduceMax
 import LinalgVerify.Proofs.FlagOSMulticoreRace

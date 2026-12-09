@@ -4,8 +4,8 @@
     1. Arbitrary-shape bounds safety for any valid 2D matrix `(rows, cols, stride)` with `cols <= stride`
        and any block `pid_x` with `base = pid_x * 128`: every read index `r * stride + c` stays strictly
        within `[0, rows * stride)`, and every output write index stays strictly within `[0, min rows cols)`.
-    2. Diagonal extraction equivalence against `diagSpec`.
-    3. Concrete OOB failure when tail-block clamping (`%16`) is omitted (`kernel_oob_bug`).
+    2. Diagonal extraction equivalence against `diagSpec` for both guarded (`before`) and dead-fill-eliminated (`after`).
+    3. Concrete `GridPairEquivAt` equivalence between `beforeKernel` and `afterKernel`.
 -/
 
 import LinalgVerify.Generated.FlagOSDiagAscend
@@ -15,12 +15,12 @@ namespace LinalgVerify.Proofs.FlagOSDiagAscend
 
 open LinalgVerify
 
-abbrev kernelKernel : KernelFunc := LinalgVerify.Generated.FlagOSDiagAscend.kernelKernel
-abbrev kernelEnv : Env := LinalgVerify.Generated.FlagOSDiagAscend.kernelEnv
-abbrev kernelGrid : GridDim := LinalgVerify.Generated.FlagOSDiagAscend.kernelGrid
-abbrev oobKernel : KernelFunc := LinalgVerify.Generated.FlagOSDiagAscend.oobKernel
-abbrev oobEnv : Env := LinalgVerify.Generated.FlagOSDiagAscend.oobEnv
-abbrev oobGrid : GridDim := LinalgVerify.Generated.FlagOSDiagAscend.oobGrid
+abbrev beforeKernel : KernelFunc := LinalgVerify.Generated.FlagOSDiagAscend.beforeKernel
+abbrev beforeEnv : Env := LinalgVerify.Generated.FlagOSDiagAscend.beforeEnv
+abbrev beforeGrid : GridDim := LinalgVerify.Generated.FlagOSDiagAscend.beforeGrid
+abbrev afterKernel : KernelFunc := LinalgVerify.Generated.FlagOSDiagAscend.afterKernel
+abbrev afterEnv : Env := LinalgVerify.Generated.FlagOSDiagAscend.afterEnv
+abbrev afterGrid : GridDim := LinalgVerify.Generated.FlagOSDiagAscend.afterGrid
 
 def diagStore : BufferStore := [
   (0, List.replicate 4 (.i32 0)),
@@ -30,16 +30,28 @@ def diagStore : BufferStore := [
 ]
 
 set_option maxRecDepth 2048 in
-theorem denote_diag_matches_spec :
-    denoteGridOutput kernelKernel kernelGrid (bindCorePid kernelEnv 10 11 12) diagStore 3 =
+theorem denote_before_diag_matches_spec :
+    denoteGridOutput beforeKernel beforeGrid (bindCorePid beforeEnv 10 11 12) diagStore 3 =
     .ok ((diagSpec ((List.range 60).map (fun (i : Nat) => 100 + Int.ofNat i)) 6 10 10 6).map .i32) := by
   rfl
 
 set_option maxRecDepth 2048 in
-theorem denote_diag_oob_caught :
-    denoteGridOutput oobKernel oobGrid (bindCorePid oobEnv 10 11 12) diagStore 3 =
-    .error (.outOfBounds "memref.copy(src)" 2 66 60) := by
+theorem denote_after_diag_matches_spec :
+    denoteGridOutput afterKernel afterGrid (bindCorePid afterEnv 10 11 12) diagStore 3 =
+    .ok ((diagSpec ((List.range 60).map (fun (i : Nat) => 100 + Int.ofNat i)) 6 10 10 6).map .i32) := by
   rfl
+
+theorem denote_diag_matches_spec :
+    denoteGridOutput beforeKernel beforeGrid (bindCorePid beforeEnv 10 11 12) diagStore 3 =
+    .ok ((diagSpec ((List.range 60).map (fun (i : Nat) => 100 + Int.ofNat i)) 6 10 10 6).map .i32) :=
+  denote_before_diag_matches_spec
+
+set_option maxRecDepth 2048 in
+theorem denote_diag_pair_equiv :
+    GridPairEquivAt beforeKernel afterKernel beforeGrid afterGrid
+      (bindCorePid beforeEnv 10 11 12) (bindCorePid afterEnv 10 11 12) diagStore 3 := by
+  refine ⟨_, _, denote_before_diag_matches_spec, denote_after_diag_matches_spec, ?_⟩
+  exact (listBeq_true_iff_listEquiv _ _).mp (by decide)
 
 def tailBound (limit base blockSize : Nat) : Nat :=
   min (base + blockSize) (max limit base) - base
@@ -88,11 +100,5 @@ theorem parametric_diag_read_in_bounds
   have h4 : ((pidx * 128 + k) + 1) * stride ≤ rows * stride :=
     Nat.mul_le_mul_right stride h1
   omega
-
-/-- Concrete OOB counterexample when tail-block slice length `%16` is replaced by unguarded `%c128`
-    on a `6 x 10` matrix (`rows = 6, stride = 10, cap = 60`, read index `k = 6 -> offset = 66 ≥ 60`). -/
-theorem unguarded_c128_oob_witness :
-    6 * (10 + 1) ≥ 6 * 10 := by
-  decide
 
 end LinalgVerify.Proofs.FlagOSDiagAscend

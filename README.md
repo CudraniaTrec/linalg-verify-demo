@@ -16,7 +16,8 @@ Machine-checked formal verification workbench for **MLIR Linalg** kernels lowere
 
 - Jump directly to cases in the browser:
   [FlagGems Clamp (`NaN` bug caught)](https://cudraniatrec.github.io/linalg-verify-demo/?case=flagos_flaggems_clamp) ·
-  [Ascend 2D Diagonal (bounds + OOB)](https://cudraniatrec.github.io/linalg-verify-demo/?case=flagos_ascend_diag) ·
+  [Ascend Diag (`%c128` OOB caught)](https://cudraniatrec.github.io/linalg-verify-demo/?case=flagos_ascend_diag_oob_bug) ·
+  [Ascend Diag (dead-fill proved)](https://cudraniatrec.github.io/linalg-verify-demo/?case=flagos_ascend_diag) ·
   [Tiled Loop Add (`∀ N, gx` `scf.for`)](https://cudraniatrec.github.io/linalg-verify-demo/?case=flagos_loop_tiled_add) ·
   [Loop Reduce Max (`iter_args` NaN vs `4·k`)](https://cudraniatrec.github.io/linalg-verify-demo/?case=flagos_loop_reduce_max) ·
   [Multi-Core Race (`%pid * 2` collision)](https://cudraniatrec.github.io/linalg-verify-demo/?case=flagos_multicore_race_bug)
@@ -47,20 +48,21 @@ Machine-checked formal verification workbench for **MLIR Linalg** kernels lowere
 
 ---
 
-## Verification Suite (8 Cases)
+## Verification Suite (9 Program Pairs: 5 Proved, 4 Falsified)
 
-Cases 1–5 use real FlagTree `--triton-to-linalg-incubated` captures from FlagOS / FlagGems (plus an OOB control on `diag`). Cases 6–8 are constructed extensions exercising `scf.for` loop induction, `iter_args` accumulation, and 2-core data-race detection:
+Every case in the suite compares a **before** vs **after** MLIR Linalg program pair (`mode = "pair"`). Cases 1–5 use real FlagTree `--triton-to-linalg-incubated` captures from FlagOS / FlagGems (plus dead-fill optimization & unguarded `%c128` OOB pair on `diag`). Cases 6–9 exercise `scf.for` loop induction, `iter_args` accumulation, and 2-core data-race detection:
 
-| Case | Provenance | Verdict | Verified Property | Lean Proof Module |
-| --- | --- | --- | --- | --- |
-| `flagos_flaggems_clamp` | Real FlagTree capture | `COUNTEREXAMPLE_OUTPUT_DIFF` | `NaN` drops to `-0.5` on Ascend; finite `QVal` equivalent (`∀ N, gx`) | `LinalgVerify.Proofs.FlagOSClamp` |
-| `flagos_ascend_diag` | Real FlagTree capture (+ OOB control) | `SAFE_AND_SPEC_EQUIVALENT` | Parametric 2D strided bounds + `diagSpec`; catches `%c128` addr `66` OOB | `LinalgVerify.Proofs.FlagOSDiagAscend` |
-| `flagos_flaggems_add` | Real FlagTree capture | `SAFE_AND_EQUIVALENT` | `x + y = x + y * sitofp(1)` across `FVal` (`∀ N, gx`), 2-core & negative controls | `LinalgVerify.Proofs.FlagOSAdd` |
-| `flagos_flaggems_abs` | Real FlagTree capture | `SAFE_AND_EQUIVALENT` | Structural `math.absf` equivalence & tail bounds (`∀ N, gx`) | `LinalgVerify.Proofs.FlagOSAbs` |
-| `flagos_flaggems_sub` | Real FlagTree capture | `SAFE_AND_EQUIVALENT` | `x - y = x - y * sitofp(1)` across `FVal` & `MemRef` bounds (`∀ N, gx`) | `LinalgVerify.Proofs.FlagOSSub` |
-| `flagos_loop_tiled_add` | Loop extension | `SAFE_AND_EQUIVALENT` | Grid-strided `scf.for` loop equivalence (`∀ N, gx > 0`) + mod-partitioned cores | `LinalgVerify.Proofs.FlagOSLoopAdd` |
-| `flagos_loop_reduce_max` | Loop extension | `COUNTEREXAMPLE_OUTPUT_DIFF` | `scf.for iter_args` `NaN` divergence (`1.5` vs `NaN`) + finite `4·k` equivalence | `LinalgVerify.Proofs.FlagOSLoopReduceMax` |
-| `flagos_multicore_race_bug` | Concurrency extension | `DATA_RACE` | Before stride-4 `separated = true` vs after stride-2 write race on `output0[2..3]` | `LinalgVerify.Proofs.FlagOSMulticoreRace` |
+| Case | Outcome | Provenance | Verdict | Verified Property | Lean Proof Module |
+| --- | --- | --- | --- | --- | --- |
+| `flagos_flaggems_clamp` | Falsified | Real FlagTree capture | `COUNTEREXAMPLE_OUTPUT_DIFF` | `NaN` drops to `-0.5` on Ascend; finite `QVal` equivalent (`∀ N, gx`) | `LinalgVerify.Proofs.FlagOSClamp` |
+| `flagos_ascend_diag_oob_bug` | Falsified | Real FlagTree capture (OOB pair) | `BOUNDS_VIOLATION` | Guarded `%16` safe vs unguarded `%c128` addr `66` OOB on `6 × 10` | `LinalgVerify.Proofs.FlagOSDiagOobBug` |
+| `flagos_loop_reduce_max` | Falsified | Loop extension | `COUNTEREXAMPLE_OUTPUT_DIFF` | `scf.for iter_args` `NaN` divergence (`1.5` vs `NaN`) + finite `4·k` equivalence | `LinalgVerify.Proofs.FlagOSLoopReduceMax` |
+| `flagos_multicore_race_bug` | Falsified | Concurrency extension | `DATA_RACE` | Before stride-4 `separated = true` vs after stride-2 write race on `output0[2..3]` | `LinalgVerify.Proofs.FlagOSMulticoreRace` |
+| `flagos_flaggems_add` | Proved | Real FlagTree capture | `SAFE_AND_EQUIVALENT` | `x + y = x + y * sitofp(1)` across `FVal` (`∀ N, gx`), 2-core & negative controls | `LinalgVerify.Proofs.FlagOSAdd` |
+| `flagos_flaggems_abs` | Proved | Real FlagTree capture | `SAFE_AND_EQUIVALENT` | Structural `math.absf` equivalence & tail bounds (`∀ N, gx`) | `LinalgVerify.Proofs.FlagOSAbs` |
+| `flagos_flaggems_sub` | Proved | Real FlagTree capture | `SAFE_AND_EQUIVALENT` | `x - y = x - y * sitofp(1)` across `FVal` & `MemRef` bounds (`∀ N, gx`) | `LinalgVerify.Proofs.FlagOSSub` |
+| `flagos_ascend_diag` | Proved | Real FlagTree capture | `SAFE_AND_EQUIVALENT` | Guarded `before` vs dead-fill-eliminated `after` equal `diagSpec`; parametric `6 × 10` bounds | `LinalgVerify.Proofs.FlagOSDiagAscend` |
+| `flagos_loop_tiled_add` | Proved | Loop extension | `SAFE_AND_EQUIVALENT` | Grid-strided `scf.for` loop equivalence (`∀ N, gx > 0`) + mod-partitioned cores | `LinalgVerify.Proofs.FlagOSLoopAdd` |
 
 ---
 
@@ -82,7 +84,7 @@ python3 -B tools/gen_ast_modules.py --check
 # 2. Build the pure Lean 4.23.0 semantics, generated ASTs, and proofs library
 lake build
 
-# 3. Verify all 8 FlagOS Ascend cases end-to-end
+# 3. Verify all 9 FlagOS Ascend cases end-to-end
 python3 -B tools/verify_demo.py --all
 
 # 4. Launch the interactive local workbench (live Lean 4 + Sandbox)
@@ -103,7 +105,7 @@ python3 -B tools/export_static_demo.py --out docs
 ```text
 .
 ├── assets/          # Catenaris brand marks (light/dark SVG) & README screenshots
-├── cases/           # 8 FlagOS Huawei Ascend .linalg.mlir cases & SHA-256 manifests
+├── cases/           # 9 FlagOS Huawei Ascend before/after .linalg.mlir pairs & SHA-256 manifests
 ├── frontend/        # Strict MLIR Linalg + scf.for parser & Ascend launch ABI binder
 ├── lean/            # Pure Lean 4.23.0 semantics (Values, Memory, Syntax, Denotational, DenoteLemmas), Generated/, Proofs/
 ├── python/          # Bounded MemRef/Tensor evaluator & standalone VerifyTask.lean emitter

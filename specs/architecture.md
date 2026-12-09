@@ -6,9 +6,7 @@
 
 The framework is designed around two goals:
 
-1. **Dual-track IR verification** on lowered MLIR Linalg kernels:
-   - **Equivalence track (`mode = "pair"`)**: Compare a `before` kernel against an `after` kernel (e.g., FlagGems original vs Ascend variant), checking MemRef/Tensor bounds safety, finite rational equivalence, IEEE-754 special-value divergence (`NaN`, `±Inf`), and witness capture.
-   - **Single-kernel safety & spec track (`mode = "single_spec"`)**: Verify a standalone lowered kernel against strict `MemRefView` bounds and a reference mathematical specification (`diagSpec`), paired with an out-of-bounds regression control (`oob_control`) to prove the verifier detects tail-block slice bugs.
+1. **Unified pair-equivalence & safety verification (`mode = "pair"`)**: Every case compares an unoptimized or guarded `before` kernel against a lowered `after` kernel (e.g., FlagGems original vs Ascend variant), checking MemRef/Tensor bounds safety, core-private `.undef` propagation, multi-core `separated` conflict freedom, finite rational equivalence, IEEE-754 special-value divergence (`NaN`, `±Inf`), and counterexample capture — cleanly classifying each pair as Proved or Falsified.
 2. **Standalone exportability**: All Lean 4 sources, Python modules, cases, specs, and tests live strictly inside `frameworks/linalg/` with relative imports and `lakefile.toml`, allowing clean subtree extraction to a standalone repository (e.g., under `Catenaris-Labs`).
 
 ## Pipeline Flow

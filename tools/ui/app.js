@@ -14,18 +14,44 @@ const CASE_STORY = {
     leftRegex: /(arith\.cmpf|arith\.ori|arith\.select)/,
     rightRegex: /(arith\.maxnumf|arith\.minnumf)/,
   },
-  flagos_ascend_diag: {
-    sideTitle: "diag",
-    title: "Ascend 2D Diagonal",
+  flagos_ascend_diag_oob_bug: {
+    sideTitle: "diag oob",
+    title: "Ascend 2D Diagonal OOB Bug",
     shortTag: "OOB",
-    tagCls: "tag-ok",
-    suiteSummary: "2D strided bounds",
-    leftNote: "Tail guard keeps all diagonal reads inside the 60-element buffer.",
-    rightNote: "Unguarded %c128 slice reads address 66 beyond buffer capacity.",
-    curatedCaption: "Proves diagonal reads stay in bounds for any valid 2D matrix shape.",
-    jumpThm: "parametric_diag_read_in_bounds",
+    tagCls: "tag-danger",
+    suiteSummary: "guarded vs %c128 OOB",
+    leftNote: "Original tail guard (%16) keeps all diagonal reads inside [0, 60).",
+    rightNote: "Unguarded %c128 slice reads address 66 beyond buffer capacity [0, 60).",
+    curatedCaption: "Catches out-of-bounds read at input0[66] when %16 tail guard is dropped.",
+    jumpThm: "denote_after_oob_caught",
     leftRegex: /(memref\.subview|tensor\.extract_slice)/,
     rightRegex: /%c128/,
+  },
+  flagos_loop_reduce_max: {
+    sideTitle: "loop max",
+    title: "Loop Reduce Max",
+    shortTag: "NaN bug",
+    tagCls: "tag-warn",
+    suiteSummary: "iter_args NaN vs finite",
+    leftNote: "scf.for iter_args with cmpf une+select keeps NaN in the 4-lane accumulator.",
+    rightNote: "Ascend maxnumf drops NaN in the first tile, yet matches on finite 4*k arrays.",
+    curatedCaption: "Proves both sides over scf.for: NaN counterexample and finite 4*k equivalence.",
+    jumpThm: "parametric_loop_finite_equiv",
+    leftRegex: /(scf\.for|arith\.cmpf|scf\.yield)/,
+    rightRegex: /(scf\.for|arith\.maxnumf|scf\.yield)/,
+  },
+  flagos_multicore_race_bug: {
+    sideTitle: "race bug",
+    title: "Multi-Core Write Race",
+    shortTag: "Race",
+    tagCls: "tag-danger",
+    suiteSummary: "2-core write conflict",
+    leftNote: "Disjoint core offsets (%pid * 4) keep Core 0 [0..3] and Core 1 [4..5] separated.",
+    rightNote: "Stride-2 (%pid * 2) causes Core 0 [0..3] and Core 1 [2..5] to collide on output0[2..3].",
+    curatedCaption: "Deep denotation catches concurrent write race in 2-core launch.",
+    jumpThm: "denote_after_2core_race_caught",
+    leftRegex: /(arith\.muli|memref\.subview)/,
+    rightRegex: /(%c2_i32|arith\.muli)/,
   },
   flagos_flaggems_add: {
     sideTitle: "add",
@@ -81,10 +107,23 @@ const CASE_STORY = {
     leftRegex: /arith\.subf/,
     rightRegex: /(arith\.sitofp|arith\.mulf|arith\.subf)/,
   },
+  flagos_ascend_diag: {
+    sideTitle: "diag",
+    title: "Ascend 2D Diagonal",
+    shortTag: "Proved",
+    tagCls: "tag-ok",
+    suiteSummary: "2D strided bounds",
+    leftNote: "Guarded extract_slice [0..%16] matches dead-fill-eliminated Ascend lowering on 6×10.",
+    rightNote: "Proved read-in-bounds and equivalent for any valid 2D matrix shape.",
+    curatedCaption: "Proves guarded diagonal extraction matches dead-fill-eliminated after kernel and stays in bounds.",
+    jumpThm: "parametric_diag_read_in_bounds",
+    leftRegex: /(scf\.if|linalg\.fill|memref\.subview)/,
+    rightRegex: /(memref\.subview|tensor\.extract_slice)/,
+  },
   flagos_loop_tiled_add: {
     sideTitle: "loop add",
     title: "Tiled Loop Add (N, gx)",
-    shortTag: "Loop",
+    shortTag: "Proved",
     tagCls: "tag-ok",
     suiteSummary: "∀ N, gx scf.for",
     inputLabel: "x[N], y[N]",
@@ -98,32 +137,6 @@ const CASE_STORY = {
     jumpThm: "parametric_loop_grid_equiv",
     leftRegex: /(scf\.for|arith\.addf)/,
     rightRegex: /(scf\.for|arith\.mulf|arith\.addf)/,
-  },
-  flagos_loop_reduce_max: {
-    sideTitle: "loop max",
-    title: "Loop Reduce Max",
-    shortTag: "Loop NaN",
-    tagCls: "tag-warn",
-    suiteSummary: "iter_args NaN vs finite",
-    leftNote: "scf.for iter_args with cmpf une+select keeps NaN in the 4-lane accumulator.",
-    rightNote: "Ascend maxnumf drops NaN in the first tile, yet matches on finite 4*k arrays.",
-    curatedCaption: "Proves both sides over scf.for: NaN counterexample and finite 4*k equivalence.",
-    jumpThm: "parametric_loop_finite_equiv",
-    leftRegex: /(scf\.for|arith\.cmpf|scf\.yield)/,
-    rightRegex: /(scf\.for|arith\.maxnumf|scf\.yield)/,
-  },
-  flagos_multicore_race_bug: {
-    sideTitle: "race bug",
-    title: "Multi-Core Write Race",
-    shortTag: "Race",
-    tagCls: "tag-warn",
-    suiteSummary: "2-core write conflict",
-    leftNote: "Disjoint core offsets (%pid * 4) keep Core 0 [0..3] and Core 1 [4..5] separated.",
-    rightNote: "Stride-2 (%pid * 2) causes Core 0 [0..3] and Core 1 [2..5] to collide on output0[2..3].",
-    curatedCaption: "Deep denotation catches concurrent write race in 2-core launch.",
-    jumpThm: "denote_after_2core_race_caught",
-    leftRegex: /(arith\.muli|memref\.subview)/,
-    rightRegex: /(%c2_i32|arith\.muli)/,
   },
 };
 
@@ -464,13 +477,13 @@ function renderPairMatchSvg(inputLabel, origOp, ascendOp, beforeOut, afterOut) {
   `;
 }
 
-function renderDiagSvg() {
+function renderDiagSvg(showOob = false) {
   const cols = 10;
   const cellW = 54;
   const cellH = 28;
   const padX = 44;
   const padY = 14;
-  const totalRows = state.diagOobSimulated ? 7 : 6;
+  const totalRows = showOob ? 7 : 6;
   const svgH = padY + totalRows * cellH + 26;
   const isDark = document.documentElement.dataset.theme === "dark";
   const baseFill = isDark ? "#1a1f29" : "#ffffff";
@@ -489,7 +502,7 @@ function renderDiagSvg() {
       const x = padX + c * cellW;
       const y = padY + r * cellH;
       const isSafe = r === c && r < 6;
-      const isOobHit = state.diagOobSimulated && r === 6 && c === 6;
+      const isOobHit = showOob && r === 6 && c === 6;
       const isOobRow = r >= 6;
       let fill = baseFill;
       let stroke = baseStroke;
@@ -510,10 +523,10 @@ function renderDiagSvg() {
       out.push(`<text x="${x + (cellW - 4) / 2}" y="${y + 17}" text-anchor="middle" fill="${tc}" font-size="13" font-family="monospace">${addr}</text>`);
     }
   }
-  const msg = state.diagOobSimulated
+  const msg = showOob
     ? "addr 66 >= 60 · out of bounds"
     : "max addr 55 < 60";
-  const mc = state.diagOobSimulated ? errStroke : okStroke;
+  const mc = showOob ? errStroke : okStroke;
   out.push(`<text x="${padX}" y="${padY + totalRows * cellH + 18}" fill="${mc}" font-size="13" font-weight="600" font-family="monospace">${esc(msg)}</text>`);
   return `<svg class="diag-svg" viewBox="0 0 588 ${svgH}" xmlns="http://www.w3.org/2000/svg">${out.join("")}</svg>`;
 }
@@ -591,47 +604,66 @@ function renderEvidenceStrip(c, live) {
   if (c.case_id === "flagos_ascend_diag") {
     container.innerHTML = `
       <div class="diag-strip-head">
-        <span class="muted-sm">6 × 10 Matrix</span>
-        <div class="seg-control" role="group" aria-label="Diagonal kernel variant">
-          <button id="diagSafeBtn" class="seg-item ${state.diagOobSimulated ? "" : "active"}" type="button">Safe</button>
-          <button id="diagOobBtn" class="seg-item ${state.diagOobSimulated ? "active" : ""}" type="button">OOB</button>
-        </div>
+        <span class="muted-sm">6 × 10 Matrix · Guarded Fill vs Dead-Fill Removed</span>
       </div>
       <div class="diag-strip-body">
-        <div>${renderDiagSvg()}</div>
+        <div>${renderDiagSvg(false)}</div>
         <div class="diag-notes">
           <div class="finding-card finding-ok">
             <div class="finding-head">
               <span class="finding-title">Diagonal Output</span>
-              <button id="jumpDiagThmBtn" class="link-btn" type="button">Proof ↓</button>
+              <button id="jumpDiagDiffBtn" class="link-btn" type="button">Inspect IR ↓</button>
             </div>
             <div class="trace-row">
               ${formatVecHtml([100, 111, 122, 133, 144, 155], new Set(), "")}
             </div>
             <p class="card-note">${esc(story.leftNote || "")}</p>
           </div>
-          <div class="finding-card finding-danger">
+          <div class="finding-card finding-ok">
             <div class="finding-head">
-              <span class="finding-title">OOB Read</span>
-              <button id="jumpDiagDiffBtn" class="link-btn" type="button">IR ↓</button>
+              <span class="finding-title">Parametric Bounds</span>
+              <button id="jumpDiagThmBtn" class="link-btn" type="button">Theorem ↓</button>
             </div>
-            <div class="trace-row"><span class="val-danger mono">addr 66 ∉ [0, 60)</span></div>
+            <div class="trace-row"><span class="val-ok mono">∀ R, C, S · max addr 55 &lt; 60</span></div>
             <p class="card-note">${esc(story.rightNote || "")}</p>
           </div>
         </div>
       </div>
     `;
-    qs("#diagSafeBtn").addEventListener("click", () => {
-      state.diagOobSimulated = false;
-      renderEvidenceStrip(c, live);
-    });
-    qs("#diagOobBtn").addEventListener("click", () => {
-      state.diagOobSimulated = true;
-      renderEvidenceStrip(c, live);
-      flashElement(qs(".diag-svg"));
-    });
     qs("#jumpDiagThmBtn").addEventListener("click", () => jumpToSubtabAndHighlight("curated", story.jumpThm));
     qs("#jumpDiagDiffBtn").addEventListener("click", () => jumpToSubtabAndHighlight("diff"));
+    return;
+  }
+
+  if (c.case_id === "flagos_ascend_diag_oob_bug") {
+    container.innerHTML = `
+      <div class="diag-strip-head">
+        <span class="muted-sm">6 × 10 Matrix · Unguarded %c128 Read Violation</span>
+      </div>
+      <div class="diag-strip-body">
+        <div>${renderDiagSvg(true)}</div>
+        <div class="diag-notes">
+          <div class="finding-card finding-danger">
+            <div class="finding-head">
+              <span class="finding-title">OOB Read</span>
+              <button id="jumpDiagOobDiffBtn" class="link-btn" type="button">Inspect IR ↓</button>
+            </div>
+            <div class="trace-row"><span class="val-danger mono">addr 66 ∉ [0, 60)</span></div>
+            <p class="card-note">${esc(story.rightNote || "")}</p>
+          </div>
+          <div class="finding-card finding-ok">
+            <div class="finding-head">
+              <span class="finding-title">Original (Guarded %16)</span>
+              <button id="jumpDiagOobThmBtn" class="link-btn" type="button">Theorem ↓</button>
+            </div>
+            <div class="trace-row"><span class="val-ok mono">max addr 55 &lt; 60 · Safe</span></div>
+            <p class="card-note">${esc(story.leftNote || "")}</p>
+          </div>
+        </div>
+      </div>
+    `;
+    qs("#jumpDiagOobThmBtn").addEventListener("click", () => jumpToSubtabAndHighlight("curated", story.jumpThm));
+    qs("#jumpDiagOobDiffBtn").addEventListener("click", () => jumpToSubtabAndHighlight("diff"));
     return;
   }
 
@@ -699,7 +731,7 @@ function renderWorkbench() {
 
   const rightKeyClass =
     c.case_id === "flagos_flaggems_clamp" ||
-    c.case_id === "flagos_ascend_diag" ||
+    c.case_id === "flagos_ascend_diag_oob_bug" ||
     c.case_id === "flagos_loop_reduce_max" ||
     c.case_id === "flagos_multicore_race_bug"
       ? "line-key-bug"
@@ -861,12 +893,8 @@ function initSandbox() {
 
   qs("#presetOobDiagBtn").addEventListener("click", () => {
     setActivePresetButton("presetOobDiagBtn");
-    sel.value = "flagos_ascend_diag";
-    loadSandboxTemplate("flagos_ascend_diag");
-    const c = state.cases.find((x) => x.case_id === "flagos_ascend_diag");
-    if (c?.oob_control?.mlir_text) {
-      qs("#sandboxLeftInput").value = c.oob_control.mlir_text;
-    }
+    sel.value = "flagos_ascend_diag_oob_bug";
+    loadSandboxTemplate("flagos_ascend_diag_oob_bug");
   });
 
   qs("#presetUnknownOpBtn").addEventListener("click", () => {
@@ -1178,7 +1206,7 @@ async function boot() {
     }
 
     if (!liveReady) {
-      const snapResp = await fetch("./snapshot.json?v=8");
+      const snapResp = await fetch("./snapshot.json?v=9");
       if (!snapResp.ok) throw new Error("Neither live API nor ./snapshot.json is reachable.");
       const snap = await snapResp.json();
       state.staticMode = true;

@@ -67,14 +67,14 @@ class TestWorkbenchUI(unittest.TestCase):
         status, _, body = self._get("/api/overview")
         self.assertEqual(status, 200)
         ov = json.loads(body.decode("utf-8"))
-        self.assertEqual(ov["case_count"], 8)
+        self.assertEqual(ov["case_count"], 9)
         self.assertEqual(ov["trust_base"]["sorry_count"], 0)
         self.assertEqual(ov["trust_base"]["axiom_count"], 0)
 
         status, _, body = self._get("/api/cases")
         self.assertEqual(status, 200)
         cases = json.loads(body.decode("utf-8"))["cases"]
-        self.assertEqual(len(cases), 8)
+        self.assertEqual(len(cases), 9)
         clamp = next(c for c in cases if c["case_id"] == "flagos_flaggems_clamp")
         self.assertIn("arith.cmpf", clamp["before"]["mlir_text"])
         self.assertIn("arith.maxnumf", clamp["after"]["mlir_text"])
@@ -91,9 +91,15 @@ class TestWorkbenchUI(unittest.TestCase):
         st2, d2 = self._post_json("/api/verify/case", {"case_id": "flagos_ascend_diag"})
         self.assertEqual(st2, 200)
         r2 = d2["results"][0]
-        self.assertEqual(r2["verdict"], "SAFE_AND_SPEC_EQUIVALENT")
-        self.assertFalse(r2["screener"]["oob_control"]["ok"])
+        self.assertEqual(r2["verdict"], "SAFE_AND_EQUIVALENT")
         self.assertTrue(r2["lean"]["lean_checked"])
+
+        st3, d3 = self._post_json("/api/verify/case", {"case_id": "flagos_ascend_diag_oob_bug"})
+        self.assertEqual(st3, 200)
+        r3 = d3["results"][0]
+        self.assertEqual(r3["verdict"], "BOUNDS_VIOLATION")
+        self.assertIn("out of bounds", r3["screener"]["after_error"])
+        self.assertTrue(r3["lean"]["lean_checked"])
 
     def test_custom_sandbox_mutation_and_parse_rejection(self) -> None:
         _, _, body = self._get("/api/cases")
@@ -152,7 +158,7 @@ class TestWorkbenchUI(unittest.TestCase):
         self.assertNotIn("/data4/hzc", snap_raw)
         self.assertNotIn("/home/hzc", snap_raw)
         snap = json.loads(snap_raw)
-        self.assertEqual(len(snap["suite_results"]), 8)
+        self.assertEqual(len(snap["suite_results"]), 9)
         self.assertTrue(all(v["lean"]["lean_checked"] for v in snap["suite_results"].values()))
         self.assertEqual(len(snap["sandbox_presets"]), 4)
         self.assertGreaterEqual(len(snap["runs"]), 5)

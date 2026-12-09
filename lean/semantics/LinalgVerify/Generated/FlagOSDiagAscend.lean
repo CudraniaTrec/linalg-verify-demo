@@ -11,8 +11,8 @@ open LinalgVerify
 
 def outBufId : BufId := 3
 
--- Source MLIR: cases/flagos_ascend_diag/kernel.linalg.mlir (sha256=89a62d2b5cc56f0a6c5be4609812f25e926d0d060f07e7f687e731c61db86380)
-def kernelKernel : KernelFunc :=
+-- Source MLIR: cases/flagos_ascend_diag/before.linalg.mlir (sha256=89a62d2b5cc56f0a6c5be4609812f25e926d0d060f07e7f687e731c61db86380)
+def beforeKernel : KernelFunc :=
   { name := "diag_2d_to_1d_kernel"
   , params := [
     { name := "%arg0", kind := .memref "i8" (none) (none) },
@@ -70,7 +70,7 @@ def kernelKernel : KernelFunc :=
     ]
   }
 
-def kernelEnv : Env := [
+def beforeEnv : Env := [
   (0, .view { bufId := 0, offset := 0, sizes := [4], strides := [1] }),
   (1, .view { bufId := 1, offset := 0, sizes := [4], strides := [1] }),
   (2, .view { bufId := 2, offset := 0, sizes := [60], strides := [1] }),
@@ -86,11 +86,11 @@ def kernelEnv : Env := [
   (12, .scalar (.i32 (0)))
 ]
 
-def kernelGrid : GridDim := { gx := 1, gy := 1, gz := 1 }
-def kernelPidVars : VarId × VarId × VarId := (10, 11, 12)
+def beforeGrid : GridDim := { gx := 1, gy := 1, gz := 1 }
+def beforePidVars : VarId × VarId × VarId := (10, 11, 12)
 
--- Source MLIR: cases/flagos_ascend_diag/kernel_oob_bug.linalg.mlir (sha256=9485ec4fe3f746f02188765483bb520713777c9db96a92006c2d4c7284a5af1a)
-def oobKernel : KernelFunc :=
+-- Source MLIR: cases/flagos_ascend_diag/after.linalg.mlir (sha256=9ad8962a0cdf3897c1e55df8c0b9b5e5030bdcf046cb5fd55027e642ab71f62b)
+def afterKernel : KernelFunc :=
   { name := "diag_2d_to_1d_kernel"
   , params := [
     { name := "%arg0", kind := .memref "i8" (none) (none) },
@@ -109,46 +109,41 @@ def oobKernel : KernelFunc :=
     ]
   , attrs := { syncBlockLockArgIdx := some 0, workspaceArgIdx := some 1, mixMode := some "aiv", parallelMode := some "simd", globalKernel := some "local" }
   , body := [
-    .constInt 13 (0) false,
-    .constInt 14 (128) true,
-    .constInt 15 (1) true,
-    .constInt 16 (128) false,
-    .cast 17 .extsi 10,
-    .scalarBin 18 .muli 17 16,
-    .cast 19 .indexCast 18,
-    .cast 20 .indexCast 6,
-    .scalarBin 21 .muli 19 20,
-    .scalarBin 22 .addi 21 19,
-    .scalarBin 23 .addi 20 15,
-    .memrefReinterpretCast 24 2 (.var 22) 128 (.var 23),
-    .memrefAlloc 25 128 false,
-    .scalarBin 26 .addi 19 14,
-    .cast 27 .indexCast 4,
-    .scalarBin 28 .maxsi 19 27,
-    .scalarBin 29 .minsi 26 28,
-    .scalarBin 30 .subi 29 19,
-    .cast 31 .indexCast 5,
-    .scalarBin 32 .maxsi 19 31,
-    .scalarBin 33 .minsi 26 32,
-    .scalarBin 34 .subi 33 19,
-    .scalarBin 35 .minsi 30 34,
-    .cmpiSlt 36 35 14,
-    .scfIf 36 [
-      .linalgFillMemRef 13 25
-    ] true,
-    .memrefSubview 37 24 (.lit (0)) (.var 14) 1,
-    .memrefSubview 38 25 (.lit (0)) (.var 14) 1,
-    .memrefCopy 37 38,
-    .bufToTensor 39 25,
-    .memrefReinterpretCast 40 3 (.var 19) 128 (.lit (1)),
-    .tensorExtractSlice 41 39 (.lit (0)) (.var 14) 1,
-    .memrefSubview 42 40 (.lit (0)) (.var 14) 1,
-    .bufMaterialize 41 42,
+    .constInt 13 (128) true,
+    .constInt 14 (1) true,
+    .constInt 15 (128) false,
+    .cast 16 .extsi 10,
+    .scalarBin 17 .muli 16 15,
+    .cast 18 .indexCast 17,
+    .cast 19 .indexCast 6,
+    .scalarBin 20 .muli 18 19,
+    .scalarBin 21 .addi 20 18,
+    .scalarBin 22 .addi 19 14,
+    .memrefReinterpretCast 23 2 (.var 21) 128 (.var 22),
+    .memrefAlloc 24 128 false,
+    .scalarBin 25 .addi 18 13,
+    .cast 26 .indexCast 4,
+    .scalarBin 27 .maxsi 18 26,
+    .scalarBin 28 .minsi 25 27,
+    .scalarBin 29 .subi 28 18,
+    .cast 30 .indexCast 5,
+    .scalarBin 31 .maxsi 18 30,
+    .scalarBin 32 .minsi 25 31,
+    .scalarBin 33 .subi 32 18,
+    .scalarBin 34 .minsi 29 33,
+    .memrefSubview 35 23 (.lit (0)) (.var 34) 1,
+    .memrefSubview 36 24 (.lit (0)) (.var 34) 1,
+    .memrefCopy 35 36,
+    .bufToTensor 37 24,
+    .memrefReinterpretCast 38 3 (.var 18) 128 (.lit (1)),
+    .tensorExtractSlice 39 37 (.lit (0)) (.var 34) 1,
+    .memrefSubview 40 38 (.lit (0)) (.var 34) 1,
+    .bufMaterialize 39 40,
     .ret
     ]
   }
 
-def oobEnv : Env := [
+def afterEnv : Env := [
   (0, .view { bufId := 0, offset := 0, sizes := [4], strides := [1] }),
   (1, .view { bufId := 1, offset := 0, sizes := [4], strides := [1] }),
   (2, .view { bufId := 2, offset := 0, sizes := [60], strides := [1] }),
@@ -164,7 +159,7 @@ def oobEnv : Env := [
   (12, .scalar (.i32 (0)))
 ]
 
-def oobGrid : GridDim := { gx := 1, gy := 1, gz := 1 }
-def oobPidVars : VarId × VarId × VarId := (10, 11, 12)
+def afterGrid : GridDim := { gx := 1, gy := 1, gz := 1 }
+def afterPidVars : VarId × VarId × VarId := (10, 11, 12)
 
 end LinalgVerify.Generated.FlagOSDiagAscend

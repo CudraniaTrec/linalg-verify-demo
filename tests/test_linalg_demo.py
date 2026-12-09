@@ -29,11 +29,12 @@ from tools.verify_demo import main as verify_demo_main  # noqa: E402
 class TestLinalgFrontendAndScreener(unittest.TestCase):
     def test_parse_all_flagos_ascend_cases_and_attrs(self) -> None:
         case_dirs = sorted(p.parent for p in (LINALG_ROOT / "cases").glob("*/case.json"))
-        self.assertEqual(len(case_dirs), 8)
+        self.assertEqual(len(case_dirs), 9)
         for cdir in case_dirs:
             pkg = load_case(cdir)
-            sides = [s for s in (pkg.before, pkg.after, pkg.kernel, pkg.oob_control) if s is not None]
-            self.assertGreaterEqual(len(sides), 1)
+            self.assertEqual(pkg.mode, "pair")
+            sides = [s for s in (pkg.before, pkg.after) if s is not None]
+            self.assertEqual(len(sides), 2)
             for side in sides:
                 self.assertEqual(side.kernel.attrs.sync_block_lock_arg_idx, 0)
                 self.assertEqual(side.kernel.attrs.workspace_arg_idx, 1)
@@ -93,15 +94,18 @@ class TestLinalgFrontendAndScreener(unittest.TestCase):
         finite_probes = [p for p in res["probes"] if p["probe"] != "special_nan"]
         self.assertTrue(all(p["equal"] for p in finite_probes))
 
-    def test_screener_diag_spec_and_oob_control(self) -> None:
+    def test_screener_diag_pair_and_oob_bug(self) -> None:
         pkg = load_case(LINALG_ROOT / "cases" / "flagos_ascend_diag")
         res = screen_case(pkg)
-        self.assertEqual(res["verdict"], "SAFE_AND_SPEC_EQUIVALENT")
-        self.assertEqual(res["output0"], res["spec_expected"])
-        oob = res["oob_control"]
-        self.assertIsNotNone(oob)
-        self.assertFalse(oob["ok"])
-        self.assertIn("out of bounds", oob["error"])
+        self.assertEqual(res["verdict"], "SAFE_AND_EQUIVALENT")
+        self.assertIsNone(res["counterexample"])
+
+        oob_pkg = load_case(LINALG_ROOT / "cases" / "flagos_ascend_diag_oob_bug")
+        oob_res = screen_case(oob_pkg)
+        self.assertEqual(oob_res["verdict"], "BOUNDS_VIOLATION")
+        self.assertIsNone(oob_res["before_error"])
+        self.assertIsNotNone(oob_res["after_error"])
+        self.assertIn("out of bounds", oob_res["after_error"])
 
     def test_multicore_disjoint_grid_add_with_tail_undef_slicing(self) -> None:
         pkg = load_case(LINALG_ROOT / "cases" / "flagos_flaggems_add")
@@ -196,7 +200,7 @@ class TestLinalgEndToEndLean(unittest.TestCase):
         self.assertEqual(rc, 0)
         summary = json.loads((out_dir / "summary.json").read_text(encoding="utf-8"))
         self.assertTrue(summary["all_passed"])
-        self.assertEqual(summary["case_count"], 8)
+        self.assertEqual(summary["case_count"], 9)
         for item in summary["results"]:
             self.assertTrue(item["matches_expected"], msg=f"Case failed: {item['case_id']}")
             self.assertTrue(item["lean"]["lean_checked"], msg=f"Lean failed: {item['lean']}")
